@@ -27,6 +27,33 @@ void main() {
   }
 
   group('AppDiffScreen', () {
+    testWidgets('trusts predicted vs normalized state over raw target/live', (
+      WidgetTester tester,
+    ) async {
+      await pumpDiffScreen(
+        tester,
+        managedResources: const <ManagedResource>[
+          ManagedResource(
+            kind: 'Service',
+            name: 'web',
+            namespace: 'payments',
+            group: '',
+            // Raw target lacks server defaults, so a naive diff flags it.
+            targetState: '{"kind":"Service","metadata":{"name":"web"}}',
+            liveState:
+                '{"kind":"Service","metadata":{"name":"web","uid":"1"},'
+                '"spec":{"clusterIP":"10.0.0.1"}}',
+            normalizedLiveState:
+                '{"kind":"Service","metadata":{"name":"web","uid":"1"}}',
+            predictedLiveState:
+                '{"kind":"Service","metadata":{"uid":"1","name":"web"}}',
+          ),
+        ],
+      );
+
+      expect(find.text('In Sync'), findsOneWidget);
+    });
+
     testWidgets('shows empty state when managed resources match', (
       WidgetTester tester,
     ) async {

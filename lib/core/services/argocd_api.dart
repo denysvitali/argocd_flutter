@@ -82,17 +82,83 @@ class ManagedResource {
     required this.group,
     required this.targetState,
     required this.liveState,
+    this.normalizedLiveState,
+    this.predictedLiveState,
+    this.modified,
   });
 
   final String kind;
   final String name;
   final String namespace;
   final String group;
+
+  /// Raw rendered manifest from git — lacks server defaults, so never diff it
+  /// directly against [liveState]; use [desiredForDiff]/[liveForDiff].
   final String? targetState;
   final String? liveState;
 
-  bool get hasDiff =>
-      targetState != null && liveState != null && targetState != liveState;
+  /// Live state with ignoreDifferences/normalizers applied.
+  final String? normalizedLiveState;
+
+  /// What the live object would look like after a sync (target merged onto
+  /// live, so server-populated fields cancel out). This is what ArgoCD's UI
+  /// diffs against [normalizedLiveState].
+  final String? predictedLiveState;
+
+  /// ArgoCD's own verdict on whether this resource differs.
+  final bool? modified;
+
+  String? get desiredForDiff => _nonEmpty(predictedLiveState) ?? targetState;
+  String? get liveForDiff => _nonEmpty(normalizedLiveState) ?? liveState;
+
+  bool get hasDiff {
+    if (modified != null) {
+      return modified!;
+    }
+    final desired = desiredForDiff;
+    final live = liveForDiff;
+    if (desired == null || live == null) {
+      return desired != live;
+    }
+    return !_sameJson(desired, live);
+  }
+}
+
+String? _nonEmpty(String? value) =>
+    value == null || value.isEmpty || value == 'null' ? null : value;
+
+bool _sameJson(String a, String b) {
+  try {
+    return _deepEquals(jsonDecode(a), jsonDecode(b));
+  } catch (_) {
+    return a == b;
+  }
+}
+
+bool _deepEquals(Object? a, Object? b) {
+  if (a is Map && b is Map) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (final key in a.keys) {
+      if (!b.containsKey(key) || !_deepEquals(a[key], b[key])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (var i = 0; i < a.length; i++) {
+      if (!_deepEquals(a[i], b[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return a == b;
 }
 
 class NetworkArgoCdApi implements ArgoCdApi {
@@ -423,10 +489,16 @@ class NetworkArgoCdApi implements ArgoCdApi {
             final liveState = map['liveState'];
             final targetState = map['targetState'];
             if (liveState != null) {
+              // Diff predicted vs normalized like ArgoCD's UI; raw target vs
+              // live shows every server-defaulted field as drift.
               final envelope = <String, dynamic>{
                 'manifest': liveState,
-                'targetState': targetState,
-                'liveState': liveState,
+                'targetState':
+                    _nonEmpty(map['predictedLiveState'] as String?) ??
+                    targetState,
+                'liveState':
+                    _nonEmpty(map['normalizedLiveState'] as String?) ??
+                    liveState,
               };
               return jsonEncode(envelope);
             }
@@ -486,6 +558,9 @@ class NetworkArgoCdApi implements ArgoCdApi {
           group: parseString(map['group'], fallback: ''),
           targetState: map['targetState'] as String?,
           liveState: map['liveState'] as String?,
+          normalizedLiveState: map['normalizedLiveState'] as String?,
+          predictedLiveState: map['predictedLiveState'] as String?,
+          modified: map['modified'] is bool ? map['modified'] as bool : null,
         );
       }).toList();
     } on DioException catch (error) {

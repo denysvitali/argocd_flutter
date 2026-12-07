@@ -350,10 +350,13 @@ class _ResourceDiffCard extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final targetYaml = _formatManifest(
-      resource.targetState!,
+      resource.desiredForDiff ?? '',
       hideManagedFields,
     );
-    final liveYaml = _formatManifest(resource.liveState!, hideManagedFields);
+    final liveYaml = _formatManifest(
+      resource.liveForDiff ?? '',
+      hideManagedFields,
+    );
     final targetLines = _trimTrailing(targetYaml.split('\n'));
     final liveLines = _trimTrailing(liveYaml.split('\n'));
     final diffLines = computeDiffLines(

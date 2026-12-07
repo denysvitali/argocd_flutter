@@ -92,6 +92,7 @@ Key distinctions:
 - `ArgoResource` — flat summary from `application.status.resources[]`. Used in the detail screen's resource list tab.
 - `ArgoResourceNode` — tree node from the resource-tree API with UID-based parent refs. Used in the resource tree screen. These two are **never merged or linked**.
 - `ArgoApplication.fromJson` handles multi-source apps by picking only the first source from `spec.sources[]`.
+- Diffs (`ManagedResource`, manifest viewer) compare `predictedLiveState` vs `normalizedLiveState` and trust ArgoCD's `modified` flag, like ArgoCD's UI. Never diff raw `targetState` vs `liveState` — server defaults make every resource look drifted.
 - `HealthEvent` is the only model with a `DateTime` field (`detectedAt`) — all other timestamps are raw ISO strings.
 
 ### Navigation
