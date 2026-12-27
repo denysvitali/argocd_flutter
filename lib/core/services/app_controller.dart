@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:argocd_flutter/core/models/app_session.dart';
 import 'package:argocd_flutter/core/models/argo_application.dart';
 import 'package:argocd_flutter/core/models/argo_project.dart';
@@ -5,6 +7,9 @@ import 'package:argocd_flutter/core/models/argo_resource_node.dart';
 import 'package:argocd_flutter/core/utils/time_format.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../platform_io.dart'
+    if (dart.library.js_interop) '../../platform_stub.dart';
+import '../api/operation.dart';
 import 'argocd_api.dart';
 import 'certificate_provider.dart';
 import 'health_monitor.dart';
@@ -24,7 +29,10 @@ class AppController extends ChangeNotifier {
        _api = api,
        _certificateProvider = certificateProvider,
        _healthMonitor = healthMonitor,
-       _ssoSignIn = ssoSignIn ?? sso.signInWithSso;
+       _ssoSignIn = ssoSignIn ?? sso.signInWithSso,
+       supportsSso = ssoSignIn != null || isAndroid;
+
+  final bool supportsSso;
 
   final SessionStorage _storage;
   final ArgoCdApi _api;
@@ -54,6 +62,15 @@ class AppController extends ChangeNotifier {
 
   DateTime? _lastRefreshedAt;
   DateTime? get lastRefreshedAt => _lastRefreshedAt;
+
+  DateTime? _projectsRefreshedAt;
+  DateTime? get projectsRefreshedAt => _projectsRefreshedAt;
+  String? _applicationError;
+  String? get applicationError => _applicationError;
+  String? _projectError;
+  String? get projectError => _projectError;
+  int _appRequest = 0;
+  int _projectRequest = 0;
 
   String? _errorMessage;
   String? get errorMessage => _errorMessage;
@@ -94,7 +111,7 @@ class AppController extends ChangeNotifier {
     }
 
     _session = storedSession;
-    _lastServerUrl = storedSession.serverUrl;
+    if (_lastServerUrl.isEmpty) _lastServerUrl = storedSession.serverUrl;
     _lastUsername = storedSession.username;
     _stage = AppStage.authenticated;
     _loadingApplications = true;
@@ -103,9 +120,15 @@ class AppController extends ChangeNotifier {
     try {
       await Future.wait<void>(<Future<void>>[
         refreshApplications(showSpinner: false),
-        refreshProjects(showSpinner: false),
+        _loadInitialProjects(),
       ]);
-    } on Exception {
+    } on Exception catch (error) {
+      if (!identical(storedSession, _session)) return;
+      if (error is! ArgoCdException ||
+          (error.status != 401 && error.message != 'Unauthorized')) {
+        // A connection failure or authorization denial does not expire a token.
+        return;
+      }
       _stage = AppStage.unauthenticated;
       _session = null;
       _applications = const <ArgoApplication>[];
@@ -139,41 +162,63 @@ class AppController extends ChangeNotifier {
         password: password,
       );
 
-      _session = nextSession;
-      await _storage.saveSession(nextSession);
-      await Future.wait<void>(<Future<void>>[
-        refreshApplications(showSpinner: false),
-        refreshProjects(showSpinner: false),
-      ]);
-      _stage = AppStage.authenticated;
-      _healthMonitor?.resume();
+      await _startSession(nextSession);
     });
   }
 
   Future<void> signInWithSso({required String serverUrl}) async {
     await _runBusyAction(() async {
-      final normalizedServerUrl = serverUrl.trim();
-      await _storage.saveLastServerUrl(normalizedServerUrl);
-      _lastServerUrl = normalizedServerUrl;
-      await _api.verifyServer(normalizedServerUrl);
-      final nextSession = await _ssoSignIn(normalizedServerUrl);
-      _session = nextSession;
-      await _storage.saveSession(nextSession);
-      await Future.wait<void>(<Future<void>>[
-        refreshApplications(showSpinner: false),
-        refreshProjects(showSpinner: false),
-      ]);
-      _lastUsername = nextSession.username;
-      _stage = AppStage.authenticated;
-      _healthMonitor?.resume();
+      final url = serverUrl.trim();
+      await _storage.saveLastServerUrl(url);
+      _lastServerUrl = url;
+      await _api.verifyServer(url);
+      await _startSession(await _ssoSignIn(url));
     });
   }
 
-  Future<void> refreshApplications({bool showSpinner = true}) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
+  Future<void> _startSession(AppSession session) async {
+    await _storage.saveSession(session);
+    _session = session;
+    _lastUsername = session.username;
+    try {
+      await Future.wait([
+        refreshApplications(showSpinner: false),
+        _loadInitialProjects(),
+      ]);
+    } on Exception catch (error) {
+      if (error is ArgoCdException && error.status == 401) {
+        _session = null;
+        _projects = const [];
+        await _storage.clearSession();
+        rethrow;
+      }
+      // A valid account may have access only to other services.
     }
+    if (!identical(session, _session)) return;
+    _stage = AppStage.authenticated;
+    _healthMonitor?.resume();
+  }
+
+  Future<void> _loadInitialProjects() async {
+    try {
+      await refreshProjects(showSpinner: false);
+    } on Exception {
+      // Project visibility is independent of application access.
+    }
+  }
+
+  /// UI refresh failures are shown by the list that owns the request.
+  Future<void> refreshFromUi({bool projects = false}) async {
+    if (busy) return;
+    try {
+      await (projects ? refreshProjects() : refreshApplications());
+    } on Exception {
+      // applicationError or projectError includes the retry reason.
+    }
+  }
+
+  Future<void> refreshApplications({bool showSpinner = true}) async {
+    final session = _currentSession;
 
     if (showSpinner) {
       await _runBusyAction(() async {
@@ -186,10 +231,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> refreshProjects({bool showSpinner = true}) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
 
     if (showSpinner) {
       await _runBusyAction(() async {
@@ -205,19 +247,13 @@ class AppController extends ChangeNotifier {
     String applicationName, {
     bool refresh = false,
   }) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
 
     return _api.fetchApplication(session, applicationName, refresh: refresh);
   }
 
   Future<ArgoProject> loadProject(String projectName) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
 
     return _api.fetchProject(session, projectName);
   }
@@ -225,23 +261,17 @@ class AppController extends ChangeNotifier {
   Future<List<ArgoResourceNode>> loadResourceTree(
     String applicationName,
   ) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
 
     return _api.fetchResourceTree(session, applicationName);
   }
 
   Future<void> syncApplication(String applicationName) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
 
     await _runBusyAction(() async {
       await _api.syncApplication(session, applicationName);
-      await _fetchApplications(session);
+      await _refreshAfterWrite(session);
     });
   }
 
@@ -249,14 +279,11 @@ class AppController extends ChangeNotifier {
     String applicationName,
     int historyId,
   ) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
 
     await _runBusyAction(() async {
       await _api.rollbackApplication(session, applicationName, historyId);
-      await _fetchApplications(session);
+      await _refreshAfterWrite(session);
     });
   }
 
@@ -264,14 +291,11 @@ class AppController extends ChangeNotifier {
     String applicationName, {
     bool cascade = true,
   }) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
 
     await _runBusyAction(() async {
       await _api.deleteApplication(session, applicationName, cascade: cascade);
-      await _fetchApplications(session);
+      await _refreshAfterWrite(session);
     });
   }
 
@@ -284,10 +308,7 @@ class AppController extends ChangeNotifier {
     required String version,
     bool force = false,
   }) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
 
     await _runBusyAction(() async {
       await _api.deleteResource(
@@ -300,7 +321,7 @@ class AppController extends ChangeNotifier {
         version: version,
         force: force,
       );
-      await _fetchApplications(session);
+      await _refreshAfterWrite(session);
     });
   }
 
@@ -311,10 +332,7 @@ class AppController extends ChangeNotifier {
     String? containerName,
     int tailLines = 500,
   }) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
 
     return _api.fetchResourceLogs(
       session,
@@ -334,10 +352,7 @@ class AppController extends ChangeNotifier {
     required String group,
     required String version,
   }) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
 
     return _api.fetchResourceManifest(
       session,
@@ -353,14 +368,65 @@ class AppController extends ChangeNotifier {
   Future<List<ManagedResource>> fetchManagedResources(
     String applicationName,
   ) async {
-    final session = _session;
-    if (session == null) {
-      throw const ArgoCdException('Not signed in.');
-    }
+    final session = _currentSession;
     return _api.fetchManagedResources(session, applicationName);
   }
 
+  AppSession get _currentSession =>
+      _session ?? (throw const ArgoCdException('Not signed in.'));
+
+  ArgoOperations get _operations {
+    final api = _api;
+    if (api is ArgoOperations) return api as ArgoOperations;
+    throw const ArgoCdException(
+      'This connection does not support this operation.',
+    );
+  }
+
+  Stream<Json> watch(ApiCall call) => _operations.watch(_currentSession, call);
+
+  Future<Json> execute(ApiCall call) async {
+    final session = _currentSession;
+    if (!call.op.mutation) return _operations.execute(session, call);
+    late final Json result;
+    await _runBusyAction(() async {
+      result = await _operations.execute(session, call);
+      if (call.op.path.startsWith('/api/v1/applications')) {
+        await _refreshAfterWrite(session);
+      } else if (call.op.path.startsWith('/api/v1/projects')) {
+        await _refreshAfterWrite(session, projects: true);
+      }
+    });
+    return result;
+  }
+
+  Future<void> _refreshAfterWrite(
+    AppSession session, {
+    bool projects = false,
+  }) async {
+    if (!identical(_session, session)) return;
+    try {
+      await (projects ? _fetchProjects(session) : _fetchApplications(session));
+    } on Exception {
+      // Only retry the failed read. The write already succeeded.
+    }
+  }
+
+  Future<void> _endRemoteSession(AppSession session) async {
+    try {
+      await _operations.execute(session, const ApiCall(Op.logout));
+    } on Exception {
+      // Offline sign-out must still clear local credentials.
+    }
+  }
+
   Future<void> signOut() async {
+    if (_session case final session?) unawaited(_endRemoteSession(session));
+    _appRequest++;
+    _projectRequest++;
+    _projectsRefreshedAt = null;
+    _applicationError = null;
+    _projectError = null;
     _session = null;
     _applications = const <ArgoApplication>[];
     _projects = const <ArgoProject>[];
@@ -427,45 +493,59 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _fetchApplications(AppSession session) async {
+    final request = ++_appRequest;
     _loadingApplications = true;
     notifyListeners();
 
     try {
-      _applications = await _api.fetchApplications(session);
+      final result = await _api.fetchApplications(session);
+      if (request != _appRequest) return;
+      _applications = result;
       _hasLoadedApplications = true;
       _lastRefreshedAt = appClock();
-      _errorMessage = null;
+      _applicationError = null;
       _healthMonitor?.processApplications(_applications);
     } on ArgoCdException catch (error) {
-      _errorMessage = error.message;
+      if (request != _appRequest) return;
+      _applicationError = error.message;
       rethrow;
     } on Exception {
-      _errorMessage = 'Failed to load applications.';
+      if (request != _appRequest) return;
+      _applicationError = 'Failed to load applications.';
       rethrow;
     } finally {
-      _loadingApplications = false;
-      notifyListeners();
+      if (request == _appRequest) {
+        _loadingApplications = false;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> _fetchProjects(AppSession session) async {
+    final request = ++_projectRequest;
     _loadingProjects = true;
     notifyListeners();
 
     try {
-      _projects = await _api.fetchProjects(session);
+      final result = await _api.fetchProjects(session);
+      if (request != _projectRequest) return;
+      _projects = result;
       _hasLoadedProjects = true;
-      _lastRefreshedAt = appClock();
-      _errorMessage = null;
+      _projectsRefreshedAt = appClock();
+      _projectError = null;
     } on ArgoCdException catch (error) {
-      _errorMessage = error.message;
+      if (request != _projectRequest) return;
+      _projectError = error.message;
       rethrow;
     } on Exception {
-      _errorMessage = 'Failed to load projects.';
+      if (request != _projectRequest) return;
+      _projectError = 'Failed to load projects.';
       rethrow;
     } finally {
-      _loadingProjects = false;
-      notifyListeners();
+      if (request == _projectRequest) {
+        _loadingProjects = false;
+        notifyListeners();
+      }
     }
   }
 }

@@ -1,3 +1,4 @@
+import 'package:argocd_flutter/core/api/operation.dart';
 import 'package:argocd_flutter/core/models/argo_application.dart';
 import 'package:argocd_flutter/core/models/argo_project.dart';
 import 'package:argocd_flutter/core/services/app_controller.dart';
@@ -7,6 +8,10 @@ import 'package:argocd_flutter/ui/error_retry_widget.dart';
 import 'package:argocd_flutter/ui/resource_icons.dart';
 import 'package:argocd_flutter/ui/shared_widgets.dart';
 import 'package:flutter/material.dart';
+
+import '../applications/application_detail_screen.dart';
+import '../explore/tool_actions.dart';
+import '../explore/tool_screen.dart';
 
 class ProjectDetailScreen extends StatefulWidget {
   const ProjectDetailScreen({
@@ -131,7 +136,34 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
           SliverAppBar(
             title: innerBoxIsScrolled ? Text(widget.projectName) : null,
             pinned: true,
-            actions: <Widget>[_refreshButton()],
+            actions: <Widget>[
+              _refreshButton(),
+              IconButton(
+                tooltip: 'More',
+                icon: const Icon(Icons.more_horiz_rounded),
+                onPressed: () async {
+                  final call = await chooseTool(
+                    context,
+                    project.name,
+                    projectTools(project.name),
+                  );
+                  if (!context.mounted || call == null) return;
+                  final changed = await openTool(
+                    context,
+                    widget.controller,
+                    call,
+                    target: project.name,
+                    seed: {'project': project.name},
+                  );
+                  if (!context.mounted || changed != true) return;
+                  if (call.op == Op.deleteProject) {
+                    Navigator.pop(context);
+                  } else {
+                    _refresh();
+                  }
+                },
+              ),
+            ],
           ),
           SliverToBoxAdapter(
             child: Padding(
@@ -202,7 +234,11 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen>
       body: TabBarView(
         controller: _tabController,
         children: <Widget>[
-          _OverviewTab(project: project, applications: applications),
+          _OverviewTab(
+            controller: widget.controller,
+            project: project,
+            applications: applications,
+          ),
           _SourcesTab(sourceRepos: project.sourceRepos),
           _DestinationsTab(destinations: project.destinations),
           _PermissionsTab(resources: project.clusterResourceWhitelist),
@@ -292,7 +328,12 @@ class _Hero extends StatelessWidget {
 const EdgeInsets _tabPadding = EdgeInsets.fromLTRB(16, 10, 16, 32);
 
 class _OverviewTab extends StatelessWidget {
-  const _OverviewTab({required this.project, required this.applications});
+  final AppController controller;
+  const _OverviewTab({
+    required this.controller,
+    required this.project,
+    required this.applications,
+  });
 
   final ArgoProject project;
   final List<ArgoApplication> applications;
@@ -331,15 +372,18 @@ class _OverviewTab extends StatelessWidget {
             children: <Widget>[
               for (final application in applications)
                 Semantics(
+                  button: true,
+                  onTap: () => _open(context, application),
                   label:
-                      'Application: ${application.name}, '
+                      'Application: ${application.displayName}, '
                       '${application.healthStatus}, ${application.syncStatus}',
                   child: ExcludeSemantics(
                     child: GroupedRow(
                       leading: StatusDot(
                         color: AppColors.healthColor(application.healthStatus),
                       ),
-                      title: application.name,
+                      onTap: () => _open(context, application),
+                      title: application.displayName,
                       subtitle: application.namespace,
                       value: _syncLabel(application.syncStatus),
                     ),
@@ -349,6 +393,18 @@ class _OverviewTab extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+
+  void _open(BuildContext context, ArgoApplication app) {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => ApplicationDetailScreen(
+          controller: controller,
+          applicationName: app.qualifiedName,
+        ),
+      ),
     );
   }
 

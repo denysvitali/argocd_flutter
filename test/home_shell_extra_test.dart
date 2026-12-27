@@ -8,7 +8,7 @@ import 'test_helpers.dart';
 void main() {
   group('HomeShell — bottom navigation', () {
     testWidgets(
-      'renders four destinations on narrow screens (width < 900)',
+      'renders five destinations on narrow screens (width < 900)',
       (WidgetTester tester) async {
         final controller = await createAuthenticatedController();
 
@@ -29,7 +29,7 @@ void main() {
         await tester.pumpAndSettle();
 
         final navBar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-        expect(navBar.destinations.length, 4);
+        expect(navBar.destinations.length, 5);
       },
     );
 

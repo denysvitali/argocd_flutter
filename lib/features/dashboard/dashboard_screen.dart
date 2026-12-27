@@ -1,3 +1,5 @@
+import 'dart:math' show min, pi;
+
 import 'package:argocd_flutter/core/models/argo_application.dart';
 import 'package:argocd_flutter/core/models/health_event.dart';
 import 'package:argocd_flutter/core/services/app_controller.dart';
@@ -10,6 +12,9 @@ import 'package:argocd_flutter/ui/last_updated_text.dart';
 import 'package:argocd_flutter/ui/shared_widgets.dart';
 import 'package:flutter/material.dart';
 
+import '../applications/applications_screen.dart';
+import '../applications/sync_dialog.dart';
+
 /// Vertical gap between top-level dashboard sections.
 const double _kSectionGap = 28;
 
@@ -19,11 +24,13 @@ class DashboardScreen extends StatefulWidget {
     required this.controller,
     required this.onOpenApplication,
     this.onShowSearch,
+    this.onShowApplications,
   });
 
   final AppController controller;
   final ValueChanged<String> onOpenApplication;
   final VoidCallback? onShowSearch;
+  final ValueChanged<ApplicationFilterChip>? onShowApplications;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -50,7 +57,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         )
         .length;
     _outOfSyncCount = applications
-        .where((application) => _normalized(application.syncStatus) != 'synced')
+        .where((application) => application.isOutOfSync)
         .length;
     _degradedCount = applications
         .where(
@@ -80,7 +87,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
         return Scaffold(
           body: RefreshIndicator(
-            onRefresh: () => widget.controller.refreshApplications(),
+            onRefresh: () => widget.controller.refreshFromUi(),
             child: _buildBody(context),
           ),
         );
@@ -92,16 +99,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final controller = widget.controller;
     final header = _DashboardHeader(
       controller: controller,
-      onRefresh: () => controller.refreshApplications(),
+      onRefresh: () => controller.refreshFromUi(),
       onShowSearch: widget.onShowSearch,
     );
-    final error = controller.errorMessage == null
+    final error = controller.applicationError == null
         ? null
         : Padding(
             padding: const EdgeInsets.only(top: 16),
             child: ErrorRetryWidget(
-              message: controller.errorMessage!,
-              onRetry: () => controller.refreshApplications(),
+              message: controller.applicationError!,
+              onRetry: () => controller.refreshFromUi(),
             ),
           );
 
@@ -115,6 +122,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           header,
           const SizedBox(height: 16),
           _ClusterHealthCard(
+            onShowApplications: widget.onShowApplications,
             controller: controller,
             totalApps: 0,
             healthyCount: 0,
@@ -141,6 +149,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         header,
         const SizedBox(height: 16),
         _ClusterHealthCard(
+          onShowApplications: widget.onShowApplications,
           controller: controller,
           totalApps: _totalApps,
           healthyCount: _healthyCount,
@@ -206,7 +215,7 @@ class _DashboardHeader extends StatelessWidget {
         children: <Widget>[
           if (onShowSearch != null)
             IconButton(
-              tooltip: 'Search apps & projects',
+              tooltip: 'Search apps, projects or tools',
               onPressed: onShowSearch,
               icon: const Icon(Icons.search_rounded),
             ),
@@ -226,7 +235,9 @@ class _DashboardHeader extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class _ClusterHealthCard extends StatelessWidget {
+  final ValueChanged<ApplicationFilterChip>? onShowApplications;
   const _ClusterHealthCard({
+    this.onShowApplications,
     required this.controller,
     required this.totalApps,
     required this.healthyCount,
@@ -248,7 +259,10 @@ class _ClusterHealthCard extends StatelessWidget {
           ? 'Connect to ArgoCD to monitor your deployments.'
           : 'Waiting for applications to appear.';
     }
-    if (healthyCount == totalApps && outOfSyncCount == 0) {
+    if (healthyCount == totalApps &&
+        controller.applications.every(
+          (app) => _normalized(app.syncStatus) == 'synced',
+        )) {
       return 'Every application is healthy and in sync.';
     }
     return '$healthyCount of $totalApps applications healthy';
@@ -263,151 +277,136 @@ class _ClusterHealthCard extends StatelessWidget {
         : (healthyCount / totalApps * 100).round();
     final lastRefreshedAt = controller.lastRefreshedAt;
 
-    return SectionCard(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+    final stats = [
+      ('Total apps', totalApps, scheme.primary, ApplicationFilterChip.all),
+      (
+        'Healthy',
+        healthyCount,
+        AppColors.healthy,
+        ApplicationFilterChip.healthy,
+      ),
+      (
+        'Drifted',
+        outOfSyncCount,
+        AppColors.outOfSync,
+        ApplicationFilterChip.outOfSync,
+      ),
+      (
+        'Degraded',
+        degradedCount,
+        AppColors.degraded,
+        ApplicationFilterChip.degraded,
+      ),
+    ];
+    return Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: AppRadius.md,
+      clipBehavior: Clip.antiAlias,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  'Cluster health',
-                  style: theme.textTheme.titleMedium,
-                ),
-              ),
-              if (lastRefreshedAt != null)
-                Text(
-                  'Updated ${formatTimeAgo(lastRefreshedAt)}',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Semantics(
-            label: healthyPercent == null
-                ? 'Cluster health unavailable'
-                : '$healthyPercent percent of applications healthy',
-            child: ExcludeSemantics(
-              child: Text.rich(
-                TextSpan(
-                  children: <InlineSpan>[
-                    TextSpan(text: healthyPercent?.toString() ?? '—'),
-                    if (healthyPercent != null)
-                      TextSpan(
-                        text: '%',
-                        style: theme.textTheme.headlineSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+            child: Row(
+              children: [
+                Semantics(
+                  label: healthyPercent == null
+                      ? 'Cluster health unavailable'
+                      : '$healthyPercent percent of applications healthy',
+                  child: ExcludeSemantics(
+                    child: CustomPaint(
+                      painter: _HealthRing(
+                        healthSegments,
+                        scheme.outlineVariant,
+                      ),
+                      child: SizedBox.square(
+                        dimension: 88,
+                        child: Center(
+                          child: Text(
+                            healthyPercent == null ? '—' : '$healthyPercent%',
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontFeatures: AppFonts.tabularFigures,
+                            ),
+                          ),
                         ),
                       ),
-                  ],
-                ),
-                style: theme.textTheme.displayMedium?.copyWith(
-                  color: scheme.onSurface,
-                  fontFeatures: AppFonts.tabularFigures,
-                  height: 1.0,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            _contextLine(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 16),
-          StatusSegmentBar(segments: healthSegments),
-          const SizedBox(height: 18),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: _HeroStat(label: 'Total apps', value: totalApps),
-              ),
-              Expanded(
-                child: _HeroStat(
-                  label: 'Healthy',
-                  value: healthyCount,
-                  color: AppColors.healthy,
-                ),
-              ),
-              Expanded(
-                child: _HeroStat(
-                  label: 'Drifted',
-                  value: outOfSyncCount,
-                  color: AppColors.outOfSync,
-                ),
-              ),
-              Expanded(
-                child: _HeroStat(
-                  label: 'Degraded',
-                  value: degradedCount,
-                  color: AppColors.degraded,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// A legend-style figure: a small caption (with optional status dot) over a
-/// tabular numeral.
-class _HeroStat extends StatelessWidget {
-  const _HeroStat({required this.label, required this.value, this.color});
-
-  final String label;
-  final int value;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    return Semantics(
-      label: '$value $label',
-      excludeSemantics: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              if (color != null) ...<Widget>[
-                StatusDot(color: color!, size: 7),
-                const SizedBox(width: 5),
-              ],
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 3),
-          Text(
-            '$value',
-            style: theme.textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w600,
-              fontFeatures: AppFonts.tabularFigures,
-              color: value == 0 && color != null
-                  ? AppColors.tertiaryLabel(theme)
-                  : scheme.onSurface,
+                const SizedBox(width: 18),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Cluster health', style: theme.textTheme.titleLarge),
+                      const SizedBox(height: 4),
+                      Text(_contextLine(), style: theme.textTheme.bodyMedium),
+                      if (lastRefreshedAt != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          'Updated ${formatTimeAgo(lastRefreshedAt)}',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
             ),
+          ),
+          Divider(height: 1, color: scheme.outlineVariant),
+          Row(
+            children: [
+              for (final (label, value, color, filter) in stats)
+                Expanded(
+                  child: InkWell(
+                    onTap: onShowApplications == null
+                        ? null
+                        : () => onShowApplications!(filter),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 14,
+                        horizontal: 2,
+                      ),
+                      child: Column(
+                        children: [
+                          Text(
+                            '$value',
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              color: value == 0
+                                  ? scheme.onSurfaceVariant
+                                  : AppColors.statusForeground(theme, color),
+                              fontFeatures: AppFonts.tabularFigures,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  label,
+                                  style: theme.textTheme.labelMedium?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                if (onShowApplications != null)
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 13,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -415,9 +414,41 @@ class _HeroStat extends StatelessWidget {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Section layout
-// ---------------------------------------------------------------------------
+class _HealthRing extends CustomPainter {
+  const _HealthRing(this.segments, this.track);
+  final List<StatusSegment> segments;
+  final Color track;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = (Offset.zero & size).deflate(5);
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 9;
+    final total = segments.fold(0, (sum, s) => sum + s.count);
+    if (total == 0) {
+      canvas.drawOval(bounds, paint..color = track);
+      return;
+    }
+    var start = -pi / 2;
+    for (final segment in segments) {
+      if (segment.count == 0) continue;
+      final angle = 2 * pi * segment.count / total;
+      final gap = segment.count == total ? 0.0 : min(0.05, angle / 4);
+      canvas.drawArc(
+        bounds,
+        start + gap / 2,
+        angle - gap,
+        false,
+        paint..color = segment.color,
+      );
+      start += angle;
+    }
+  }
+
+  @override
+  bool shouldRepaint(_HealthRing oldDelegate) =>
+      segments != oldDelegate.segments || track != oldDelegate.track;
+}
 
 class _ResponsiveDashboardPanels extends StatelessWidget {
   const _ResponsiveDashboardPanels({
@@ -562,7 +593,7 @@ class _BreakdownCard extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
       child: Column(
         children: <Widget>[
-          for (final segment in segments)
+          for (final segment in segments.where((s) => s.count > 0))
             _BreakdownRow(
               color: segment.color,
               label: segment.label,
@@ -594,7 +625,6 @@ class _BreakdownRow extends StatelessWidget {
     final scheme = theme.colorScheme;
     final fraction = total > 0 ? count / total : 0.0;
     final percentage = (fraction * 100).round();
-    final isZero = count == 0;
 
     return Semantics(
       label: '$label: $count of $total, $percentage percent',
@@ -612,9 +642,7 @@ class _BreakdownRow extends StatelessWidget {
                   child: Text(
                     label,
                     style: theme.textTheme.bodyLarge?.copyWith(
-                      color: isZero
-                          ? scheme.onSurfaceVariant
-                          : scheme.onSurface,
+                      color: scheme.onSurface,
                     ),
                   ),
                 ),
@@ -623,9 +651,7 @@ class _BreakdownRow extends StatelessWidget {
                   style: theme.textTheme.bodyLarge?.copyWith(
                     fontWeight: FontWeight.w600,
                     fontFeatures: AppFonts.tabularFigures,
-                    color: isZero
-                        ? AppColors.tertiaryLabel(theme)
-                        : scheme.onSurface,
+                    color: scheme.onSurface,
                   ),
                 ),
                 SizedBox(
@@ -738,7 +764,7 @@ class _NeedsAttentionList extends StatelessWidget {
           _SwipeableAttentionItem(
             application: application,
             controller: controller,
-            onTap: () => onOpenApplication(application.name),
+            onTap: () => onOpenApplication(application.qualifiedName),
           ),
         if (remainingCount > 0)
           Padding(
@@ -799,7 +825,7 @@ class _AttentionItem extends StatelessWidget {
 
     return Semantics(
       label:
-          'Application ${application.name}, ${_attentionReason(application)}',
+          'Application ${application.displayName}, ${_attentionReason(application)}',
       button: true,
       child: InkWell(
         onTap: onTap,
@@ -819,7 +845,7 @@ class _AttentionItem extends StatelessWidget {
                       children: <Widget>[
                         Expanded(
                           child: Text(
-                            application.name,
+                            application.displayName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleMedium,
@@ -907,27 +933,14 @@ class _SwipeableAttentionItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Dismissible(
-      key: ValueKey<String>('attention-${application.name}'),
+      key: ValueKey<String>('attention-${application.displayName}'),
       direction: application.isOutOfSync
           ? DismissDirection.startToEnd
           : DismissDirection.none,
       confirmDismiss: (direction) async {
         if (direction == DismissDirection.startToEnd &&
             application.isOutOfSync) {
-          try {
-            await controller.syncApplication(application.name);
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Syncing ${application.name}...')),
-              );
-            }
-          } on Exception {
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Failed to sync ${application.name}')),
-              );
-            }
-          }
+          await requestSync(context, controller, application.qualifiedName);
         }
         return false; // Don't dismiss — the list rebuilds on refresh.
       },
@@ -1065,23 +1078,12 @@ class _IncidentCard extends StatelessWidget {
           'incident-${event.applicationName}-${event.detectedAt.toIso8601String()}',
         ),
         direction: event.kind == HealthEventKind.drifted
-            ? DismissDirection.startToEnd
+            ? DismissDirection.horizontal
             : DismissDirection.endToStart,
         confirmDismiss: (direction) async {
           if (direction == DismissDirection.startToEnd &&
               event.kind == HealthEventKind.drifted) {
-            try {
-              await controller.syncApplication(event.applicationName);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('Syncing ${event.applicationName}...'),
-                  ),
-                );
-              }
-            } on Exception {
-              // Error handled by controller.
-            }
+            await requestSync(context, controller, event.applicationName);
           } else if (direction == DismissDirection.endToStart) {
             monitor.acknowledgeEvent(index);
           }
@@ -1222,7 +1224,7 @@ class _RecentActivityTimeline extends StatelessWidget {
             _TimelineEntry(
               application: applications[i],
               isLast: i == applications.length - 1,
-              onTap: () => onOpenApplication(applications[i].name),
+              onTap: () => onOpenApplication(applications[i].qualifiedName),
             ),
         ],
       ),
@@ -1276,7 +1278,7 @@ class _TimelineEntry extends StatelessWidget {
           Expanded(
             child: Semantics(
               label:
-                  'Application ${application.name}, ${application.syncStatus}',
+                  'Application ${application.displayName}, ${application.syncStatus}',
               button: true,
               child: InkWell(
                 onTap: onTap,
@@ -1292,7 +1294,7 @@ class _TimelineEntry extends StatelessWidget {
                         children: <Widget>[
                           Expanded(
                             child: Text(
-                              application.name,
+                              application.displayName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.titleMedium,
@@ -1411,7 +1413,7 @@ String _attentionReason(ArgoApplication application) {
     return '${application.healthStatus} • ${application.operationPhase}';
   }
   if (_normalized(application.syncStatus) != 'synced') {
-    return 'Drift detected • ${application.operationPhase}';
+    return '${application.isOutOfSync ? 'Drift detected' : 'Sync unknown'} • ${application.operationPhase}';
   }
   return application.operationPhase;
 }
@@ -1420,93 +1422,47 @@ String _shortRevision(String revision) {
   return revision.length <= 8 ? revision : revision.substring(0, 8);
 }
 
-List<_BreakdownSegment> _buildHealthSegments(
-  List<ArgoApplication> applications,
-) {
-  return <_BreakdownSegment>[
-    _BreakdownSegment(
-      label: 'Healthy',
-      color: AppColors.healthy,
-      count: applications
-          .where(
-            (application) => _normalized(application.healthStatus) == 'healthy',
-          )
-          .length,
-    ),
-    _BreakdownSegment(
-      label: 'Progressing',
-      color: AppColors.progressing,
-      count: applications
-          .where(
-            (application) =>
-                _normalized(application.healthStatus) == 'progressing',
-          )
-          .length,
-    ),
-    _BreakdownSegment(
-      label: 'Degraded',
-      color: AppColors.degraded,
-      count: applications
-          .where(
-            (application) =>
-                _normalized(application.healthStatus) == 'degraded',
-          )
-          .length,
-    ),
-    _BreakdownSegment(
-      label: 'Missing',
-      color: AppColors.missing,
-      count: applications
-          .where(
-            (application) => _normalized(application.healthStatus) == 'missing',
-          )
-          .length,
-    ),
-    _BreakdownSegment(
-      label: 'Unknown',
-      color: AppColors.unknown,
-      count: applications
-          .where(
-            (application) => !_knownHealthStatuses.contains(
-              _normalized(application.healthStatus),
-            ),
-          )
-          .length,
-    ),
-  ];
-}
+List<_BreakdownSegment> _buildHealthSegments(List<ArgoApplication> apps) =>
+    _breakdown(apps.map((a) => a.healthStatus), const [
+      'Healthy',
+      'Progressing',
+      'Degraded',
+      'Missing',
+      'Suspended',
+      'Unknown',
+    ], AppColors.healthColor);
 
-List<_BreakdownSegment> _buildSyncSegments(List<ArgoApplication> applications) {
-  return <_BreakdownSegment>[
-    _BreakdownSegment(
-      label: 'Synced',
-      color: AppColors.synced,
-      count: applications
-          .where(
-            (application) => _normalized(application.syncStatus) == 'synced',
-          )
-          .length,
-    ),
-    _BreakdownSegment(
-      label: 'OutOfSync',
-      color: AppColors.outOfSync,
-      count: applications
-          .where(
-            (application) => _normalized(application.syncStatus) != 'synced',
-          )
-          .length,
-    ),
+List<_BreakdownSegment> _buildSyncSegments(List<ArgoApplication> apps) =>
+    _breakdown(apps.map((a) => a.syncStatus), const [
+      'Synced',
+      'OutOfSync',
+      'Unknown',
+    ], AppColors.syncColor);
+
+List<_BreakdownSegment> _breakdown(
+  Iterable<String> statuses,
+  List<String> labels,
+  Color Function(String) color,
+) {
+  final counts = {for (final label in labels) label.toLowerCase(): 0};
+  for (final status in statuses) {
+    final key = status.toLowerCase();
+    counts.update(
+      counts.containsKey(key) ? key : 'unknown',
+      (count) => count + 1,
+    );
+  }
+  return [
+    for (final label in labels)
+      _BreakdownSegment(
+        label: label,
+        color: color(label),
+        count: counts[label.toLowerCase()]!,
+      ),
   ];
 }
 
 String _normalized(String value) => value.toLowerCase();
-
-const Set<String> _knownHealthStatuses = <String>{
-  'healthy',
-  'progressing',
-  'degraded',
-  'missing',
-};
 
 List<ArgoApplication> _buildRecentlySynced(List<ArgoApplication> applications) {
   final withSync = applications

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -19,23 +21,33 @@ class SecureSessionStorage implements SessionStorage {
 
   static const _serverUrlKey = 'argocd.server_url';
   static const _lastUsernameKey = 'argocd.last_username';
-  static const _tokenKey = 'argocd.token';
-  static const _usernameKey = 'argocd.username';
+  static const _sessionKey = 'argocd.session';
 
   final FlutterSecureStorage _secureStorage;
 
   @override
   Future<AppSession?> loadSession() async {
-    final prefs = await SharedPreferences.getInstance();
-    final serverUrl = prefs.getString(_serverUrlKey);
-    final token = await _secureStorage.read(key: _tokenKey);
-    final username = await _secureStorage.read(key: _usernameKey);
-
-    if (serverUrl == null || token == null || username == null) {
+    final stored = await _secureStorage.read(key: _sessionKey);
+    if (stored == null) {
+      // Legacy tokens have no immutable server binding. Require a fresh login.
+      await _secureStorage.delete(key: 'argocd.token');
+      await _secureStorage.delete(key: 'argocd.username');
       return null;
     }
-
-    return AppSession(serverUrl: serverUrl, username: username, token: token);
+    try {
+      final Object? value = jsonDecode(stored);
+      if (value case {
+        'server': final String server,
+        'username': final String username,
+        'token': final String token,
+      }) {
+        return AppSession(serverUrl: server, username: username, token: token);
+      }
+    } on FormatException {
+      // A corrupt session should not block startup.
+    }
+    await clearSession();
+    return null;
   }
 
   @override
@@ -55,8 +67,14 @@ class SecureSessionStorage implements SessionStorage {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_serverUrlKey, session.serverUrl);
     await prefs.setString(_lastUsernameKey, session.username);
-    await _secureStorage.write(key: _tokenKey, value: session.token);
-    await _secureStorage.write(key: _usernameKey, value: session.username);
+    await _secureStorage.write(
+      key: _sessionKey,
+      value: jsonEncode({
+        'server': session.serverUrl,
+        'username': session.username,
+        'token': session.token,
+      }),
+    );
   }
 
   @override
@@ -73,7 +91,6 @@ class SecureSessionStorage implements SessionStorage {
 
   @override
   Future<void> clearSession() async {
-    await _secureStorage.delete(key: _tokenKey);
-    await _secureStorage.delete(key: _usernameKey);
+    await _secureStorage.delete(key: _sessionKey);
   }
 }

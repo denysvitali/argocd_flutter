@@ -22,7 +22,7 @@ const _sampleLogs =
     '2026-03-10T10:00:05Z INFO synced';
 
 void main() {
-  AppController _buildController({
+  AppController buildController({
     String logs = _sampleLogs,
     bool shouldFail = false,
   }) {
@@ -34,7 +34,7 @@ void main() {
     );
   }
 
-  Widget _buildWidget({
+  Widget buildWidget({
     required AppController controller,
     String podName = 'payments-api-7f9d9c',
     String? containerName,
@@ -55,10 +55,10 @@ void main() {
     testWidgets('shows loading indicator while fetching logs', (
       WidgetTester tester,
     ) async {
-      final controller = _buildController();
+      final controller = buildController();
       await controller.initialize();
 
-      await tester.pumpWidget(_buildWidget(controller: controller));
+      await tester.pumpWidget(buildWidget(controller: controller));
       // Do not pumpAndSettle — check mid-flight loading state.
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
     });
@@ -66,10 +66,10 @@ void main() {
     testWidgets('renders log content after loading', (
       WidgetTester tester,
     ) async {
-      final controller = _buildController();
+      final controller = buildController();
       await controller.initialize();
 
-      await tester.pumpWidget(_buildWidget(controller: controller));
+      await tester.pumpWidget(buildWidget(controller: controller));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('INFO started'), findsOneWidget);
@@ -80,10 +80,10 @@ void main() {
     testWidgets('shows error state with retry button on failure', (
       WidgetTester tester,
     ) async {
-      final controller = _buildController(shouldFail: true);
+      final controller = buildController(shouldFail: true);
       await controller.initialize();
 
-      await tester.pumpWidget(_buildWidget(controller: controller));
+      await tester.pumpWidget(buildWidget(controller: controller));
       await tester.pumpAndSettle();
 
       expect(find.text('Retry'), findsOneWidget);
@@ -93,20 +93,20 @@ void main() {
     testWidgets('shows "No logs returned." for empty log response', (
       WidgetTester tester,
     ) async {
-      final controller = _buildController(logs: '');
+      final controller = buildController(logs: '');
       await controller.initialize();
 
-      await tester.pumpWidget(_buildWidget(controller: controller));
+      await tester.pumpWidget(buildWidget(controller: controller));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('No logs returned.'), findsOneWidget);
     });
 
     testWidgets('refresh button triggers reload', (WidgetTester tester) async {
-      final controller = _buildController();
+      final controller = buildController();
       await controller.initialize();
 
-      await tester.pumpWidget(_buildWidget(controller: controller));
+      await tester.pumpWidget(buildWidget(controller: controller));
       await tester.pumpAndSettle();
 
       await tester.tap(find.byIcon(Icons.refresh));
@@ -167,10 +167,10 @@ void main() {
     testWidgets('copy button is present in app bar', (
       WidgetTester tester,
     ) async {
-      final controller = _buildController();
+      final controller = buildController();
       await controller.initialize();
 
-      await tester.pumpWidget(_buildWidget(controller: controller));
+      await tester.pumpWidget(buildWidget(controller: controller));
       await tester.pumpAndSettle();
 
       expect(find.byIcon(Icons.copy_all), findsOneWidget);
@@ -180,11 +180,11 @@ void main() {
     testWidgets('title shows pod name when no container name', (
       WidgetTester tester,
     ) async {
-      final controller = _buildController();
+      final controller = buildController();
       await controller.initialize();
 
       await tester.pumpWidget(
-        _buildWidget(controller: controller, podName: 'payments-api-7f9d9c'),
+        buildWidget(controller: controller, podName: 'payments-api-7f9d9c'),
       );
       await tester.pumpAndSettle();
 
@@ -194,11 +194,11 @@ void main() {
     testWidgets(
       'title shows podName and container capsule when container name given',
       (WidgetTester tester) async {
-        final controller = _buildController();
+        final controller = buildController();
         await controller.initialize();
 
         await tester.pumpWidget(
-          _buildWidget(
+          buildWidget(
             controller: controller,
             podName: 'payments-api-7f9d9c',
             containerName: 'app',
@@ -214,11 +214,11 @@ void main() {
     testWidgets('empty containerName falls back to pod name in title', (
       WidgetTester tester,
     ) async {
-      final controller = _buildController();
+      final controller = buildController();
       await controller.initialize();
 
       await tester.pumpWidget(
-        _buildWidget(
+        buildWidget(
           controller: controller,
           podName: 'payments-api-7f9d9c',
           containerName: '',
@@ -508,31 +508,4 @@ class _ToggleLogApi extends _FakeLogApi {
     String? containerName,
     int tailLines = 500,
   }) async => _onFetch();
-}
-
-/// An API fake that counts how many times fetchResourceLogs has been called.
-class _CountingLogApi extends _FakeLogApi {
-  _CountingLogApi({super.logs = _sampleLogs, super.shouldFail});
-
-  int callCount = 0;
-
-  @override
-  Future<String> fetchResourceLogs(
-    AppSession session, {
-    required String applicationName,
-    required String namespace,
-    required String podName,
-    String? containerName,
-    int tailLines = 500,
-  }) async {
-    callCount++;
-    return super.fetchResourceLogs(
-      session,
-      applicationName: applicationName,
-      namespace: namespace,
-      podName: podName,
-      containerName: containerName,
-      tailLines: tailLines,
-    );
-  }
 }

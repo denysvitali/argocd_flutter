@@ -1,9 +1,12 @@
+import 'package:argocd_flutter/core/api/operation.dart';
 import 'package:argocd_flutter/core/services/app_controller.dart';
 import 'package:argocd_flutter/core/services/health_monitor.dart';
 import 'package:argocd_flutter/core/services/theme_controller.dart';
 import 'package:argocd_flutter/ui/app_colors.dart';
 import 'package:argocd_flutter/ui/shared_widgets.dart';
 import 'package:flutter/material.dart';
+
+import '../explore/tool_screen.dart';
 
 /// iOS Settings palette for [IconWell] glyph backgrounds.
 abstract final class _WellColors {
@@ -116,6 +119,13 @@ class SettingsScreen extends StatelessWidget {
                       color: _WellColors.green,
                     ),
                     title: 'Session',
+                    onTap: session == null
+                        ? null
+                        : () => openTool(
+                            context,
+                            controller,
+                            const ApiCall(Op.userInfo),
+                          ),
                     trailing: _SessionState(connected: session != null),
                   ),
                   GroupedRow(
@@ -133,7 +143,9 @@ class SettingsScreen extends StatelessWidget {
                       color: _WellColors.indigo,
                     ),
                     title: 'Refresh applications',
-                    onTap: busy ? null : () => controller.refreshApplications(),
+                    onTap: busy
+                        ? null
+                        : () => _reload(context, projects: false),
                     showChevron: false,
                   ),
                   GroupedRow(
@@ -142,7 +154,7 @@ class SettingsScreen extends StatelessWidget {
                       color: _WellColors.gray,
                     ),
                     title: 'Refresh projects',
-                    onTap: busy ? null : () => controller.refreshProjects(),
+                    onTap: busy ? null : () => _reload(context, projects: true),
                     showChevron: false,
                   ),
                 ],
@@ -184,7 +196,7 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   GroupedRow(
                     title: 'Source',
-                    trailing: _RowValue('github.com/argocd-flutter'),
+                    trailing: _RowValue('denysvitali/argocd_flutter'),
                   ),
                 ],
               ),
@@ -202,6 +214,21 @@ class SettingsScreen extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+
+  Future<void> _reload(BuildContext context, {required bool projects}) async {
+    await controller.refreshFromUi(projects: projects);
+    if (!context.mounted) return;
+    final error = projects
+        ? controller.projectError
+        : controller.applicationError;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          error ?? (projects ? 'Projects updated.' : 'Applications updated.'),
+        ),
+      ),
     );
   }
 

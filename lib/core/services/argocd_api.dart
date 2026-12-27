@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:argocd_flutter/core/models/app_session.dart';
@@ -5,10 +6,10 @@ import 'package:argocd_flutter/core/models/argo_application.dart';
 import 'package:argocd_flutter/core/models/argo_project.dart';
 import 'package:argocd_flutter/core/models/argo_resource_node.dart';
 import 'package:dio/dio.dart';
-import 'package:sentry_dio/sentry_dio.dart';
 
 import '../api/native_adapter_helper.dart'
     if (dart.library.js_interop) '../api/native_adapter_helper_web.dart';
+import '../api/operation.dart';
 import '../utils/json_parsing.dart';
 
 abstract class ArgoCdApi {
@@ -161,23 +162,120 @@ bool _deepEquals(Object? a, Object? b) {
   return a == b;
 }
 
-class NetworkArgoCdApi implements ArgoCdApi {
+abstract interface class ArgoOperations {
+  Future<Json> execute(AppSession session, ApiCall call);
+  Stream<Json> watch(AppSession session, ApiCall call);
+}
+
+class NetworkArgoCdApi implements ArgoCdApi, ArgoOperations {
+  NetworkArgoCdApi({
+    this.adapter = createNativeAdapter,
+    this.watchAdapter = createWatchAdapter,
+  });
+  final HttpClientAdapter Function() watchAdapter;
+  final HttpClientAdapter Function() adapter;
+
   @override
-  Future<void> verifyServer(String serverUrl) async {
-    final dio = _createDio(serverUrl);
+  Future<Json> execute(AppSession session, ApiCall call) async {
+    final dio = _createDio(session.serverUrl, token: session.token);
+    final logs = call.op == Op.logs || call.op == Op.podLogs;
     try {
-      final response = await dio.get<dynamic>('/api/version');
-      final status = response.statusCode ?? 0;
-      if (status >= 500 || status == 0) {
-        throw ArgoCdException(
-          'The ArgoCD server did not respond successfully.',
+      final response = await dio.request<dynamic>(
+        call.path,
+        queryParameters: call.query,
+        // gRPC gateway expects a quoted JSON string for scalar body bindings.
+        data: call.op == Op.localManifests || call.body == null
+            ? call.body
+            : jsonEncode(call.body),
+        options: Options(
+          method: call.op.method,
+          responseType: logs ? ResponseType.plain : ResponseType.json,
+        ),
+      );
+      _throwIfRequestFailed(response);
+      if (logs) return {'content': _extractLogContent(response.data)};
+      if (response.data == null || response.data == '') return {};
+      if (response.data is! Json) {
+        throw const ArgoCdException(
+          'Expected an Argo CD response. Check the server URL.',
         );
       }
+      return parseMap(response.data);
     } on DioException catch (error) {
       throw ArgoCdException(_formatDioError(error));
+    } on FormatException {
+      throw const ArgoCdException('Invalid response from Argo CD.');
     } finally {
       dio.close(force: true);
     }
+  }
+
+  @override
+  Stream<Json> watch(AppSession session, ApiCall call) {
+    if (!call.op.watch) throw ArgumentError('Expected a watch request.');
+    final dio = _createDio(
+      session.serverUrl,
+      token: session.token,
+      streaming: true,
+    );
+    final cancel = CancelToken();
+    late final StreamController<Json> events;
+    Future<void> start() async {
+      try {
+        final response = await dio.get<ResponseBody>(
+          call.path,
+          queryParameters: call.query,
+          cancelToken: cancel,
+          options: Options(
+            responseType: ResponseType.stream,
+            receiveTimeout: Duration.zero,
+          ),
+        );
+        _throwIfRequestFailed(response);
+        final lines = response.data!.stream
+            .cast<List<int>>()
+            .transform(utf8.decoder)
+            .transform(const LineSplitter());
+        await for (final line in lines) {
+          if (line.trim().isEmpty) continue;
+          final item = parseMap(jsonDecode(line));
+          if (item['error'] != null) {
+            throw ArgoCdException(
+              _extractErrorMessage(parseMap(item['error'])) ?? 'Watch failed.',
+            );
+          }
+          events.add(parseMap(item['result'] ?? item));
+        }
+      } catch (error) {
+        if (!cancel.isCancelled) {
+          events.addError(
+            error is DioException
+                ? ArgoCdException(_formatDioError(error))
+                : error,
+          );
+        }
+      } finally {
+        dio.close(force: true);
+        await events.close();
+      }
+    }
+
+    events = StreamController<Json>(
+      onListen: start,
+      onCancel: () {
+        cancel.cancel();
+        dio.close(force: true);
+      },
+    );
+    return events.stream;
+  }
+
+  AppSession _anonymous(String url) =>
+      AppSession(serverUrl: url, username: '', token: '');
+
+  @override
+  Future<void> verifyServer(String serverUrl) async {
+    await execute(_anonymous(serverUrl), const ApiCall(Op.version));
   }
 
   @override
@@ -186,156 +284,88 @@ class NetworkArgoCdApi implements ArgoCdApi {
     required String username,
     required String password,
   }) async {
-    final dio = _createDio(serverUrl);
+    final body = await execute(
+      _anonymous(serverUrl),
+      ApiCall(Op.login, body: {'username': username, 'password': password}),
+    );
+    final token = parseString(body['token']);
+    if (token.isEmpty) throw const ArgoCdException('Authentication failed.');
+    final session = AppSession(
+      serverUrl: _normalizedServerUrl(serverUrl),
+      username: username,
+      token: token,
+    );
     try {
-      final response = await dio.post<dynamic>(
-        '/api/v1/session',
-        data: <String, String>{'username': username, 'password': password},
+      final info = await execute(session, const ApiCall(Op.userInfo));
+      return session.copyWith(
+        username: parseString(info['username'], fallback: username),
       );
-
-      final body = parseMap(response.data);
-      final token = body['token']?.toString();
-      if (response.statusCode != 200 || token == null || token.isEmpty) {
-        throw ArgoCdException(
-          _extractErrorMessage(body) ?? 'Authentication failed.',
-        );
-      }
-
-      final resolvedUsername = await _fetchUsername(
-        serverUrl: serverUrl,
-        token: token,
-        fallback: username,
-      );
-
-      return AppSession(
-        serverUrl: _normalizedServerUrl(serverUrl),
-        username: resolvedUsername,
-        token: token,
-      );
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } finally {
-      dio.close(force: true);
+    } on ArgoCdException {
+      return session;
     }
+  }
+
+  Future<List<T>> _list<T>(
+    AppSession session,
+    ApiCall call,
+    T Function(Json) decode, {
+    String key = 'items',
+  }) async {
+    final body = await execute(session, call);
+    return parseList(
+      body[key],
+    ).map((dynamic item) => decode(parseMap(item))).toList(growable: false);
   }
 
   @override
-  Future<List<ArgoApplication>> fetchApplications(AppSession session) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
-    try {
-      final response = await dio.get<dynamic>('/api/v1/applications');
-      _throwIfRequestFailed(response);
-      final body = parseMap(response.data);
-      final items = body['items'] as List<dynamic>? ?? const <dynamic>[];
-      return items
-          .map((dynamic item) => ArgoApplication.fromJson(parseMap(item)))
-          .toList(growable: false);
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } finally {
-      dio.close(force: true);
-    }
-  }
+  Future<List<ArgoApplication>> fetchApplications(AppSession session) =>
+      _list(session, const ApiCall(Op.apps), ArgoApplication.fromJson);
 
   @override
-  Future<List<ArgoProject>> fetchProjects(AppSession session) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
-    try {
-      final response = await dio.get<dynamic>('/api/v1/projects');
-      _throwIfRequestFailed(response);
-      final body = parseMap(response.data);
-      final items = body['items'] as List<dynamic>? ?? const <dynamic>[];
-      return items
-          .map((dynamic item) => ArgoProject.fromJson(parseMap(item)))
-          .toList(growable: false);
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } finally {
-      dio.close(force: true);
-    }
-  }
+  Future<List<ArgoProject>> fetchProjects(AppSession session) =>
+      _list(session, const ApiCall(Op.projects), ArgoProject.fromJson);
 
   @override
   Future<ArgoApplication> fetchApplication(
     AppSession session,
     String applicationName, {
     bool refresh = false,
-  }) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
-    try {
-      final response = await dio.get<dynamic>(
-        '/api/v1/applications/${Uri.encodeComponent(applicationName)}',
-        queryParameters: refresh
-            ? const <String, String>{'refresh': 'normal'}
-            : null,
-      );
-      _throwIfRequestFailed(response);
-      return ArgoApplication.fromJson(parseMap(response.data));
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } finally {
-      dio.close(force: true);
-    }
-  }
+  }) async => ArgoApplication.fromJson(
+    await execute(
+      session,
+      appCall(
+        Op.app,
+        applicationName,
+        query: {if (refresh) 'refresh': 'normal'},
+      ),
+    ),
+  );
 
   @override
   Future<ArgoProject> fetchProject(
     AppSession session,
     String projectName,
-  ) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
-    try {
-      final response = await dio.get<dynamic>(
-        '/api/v1/projects/${Uri.encodeComponent(projectName)}',
-      );
-      _throwIfRequestFailed(response);
-      return ArgoProject.fromJson(parseMap(response.data));
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } finally {
-      dio.close(force: true);
-    }
-  }
+  ) async => ArgoProject.fromJson(
+    await execute(session, ApiCall(Op.project, args: {'name': projectName})),
+  );
 
   @override
   Future<List<ArgoResourceNode>> fetchResourceTree(
     AppSession session,
     String applicationName,
-  ) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
-    try {
-      final response = await dio.get<dynamic>(
-        '/api/v1/applications/${Uri.encodeComponent(applicationName)}/resource-tree',
-      );
-      _throwIfRequestFailed(response);
-      final body = parseMap(response.data);
-      return parseList(body['nodes'])
-          .map((dynamic item) => ArgoResourceNode.fromJson(parseMap(item)))
-          .toList(growable: false);
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } finally {
-      dio.close(force: true);
-    }
-  }
+  ) => _list(
+    session,
+    appCall(Op.tree, applicationName),
+    ArgoResourceNode.fromJson,
+    key: 'nodes',
+  );
 
   @override
   Future<void> syncApplication(
     AppSession session,
     String applicationName,
   ) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
-    try {
-      final response = await dio.post<dynamic>(
-        '/api/v1/applications/${Uri.encodeComponent(applicationName)}/sync',
-        data: const <String, dynamic>{},
-      );
-      _throwIfRequestFailed(response);
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } finally {
-      dio.close(force: true);
-    }
+    await execute(session, appCall(Op.sync, applicationName));
   }
 
   @override
@@ -344,18 +374,14 @@ class NetworkArgoCdApi implements ArgoCdApi {
     String applicationName,
     int historyId,
   ) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
-    try {
-      final response = await dio.put<dynamic>(
-        '/api/v1/applications/${Uri.encodeComponent(applicationName)}/rollback',
-        data: <String, dynamic>{'id': historyId, 'prune': true},
-      );
-      _throwIfRequestFailed(response);
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } finally {
-      dio.close(force: true);
-    }
+    await execute(
+      session,
+      appCall(
+        Op.rollback,
+        applicationName,
+        data: {'id': historyId, 'prune': false},
+      ),
+    );
   }
 
   @override
@@ -364,18 +390,10 @@ class NetworkArgoCdApi implements ArgoCdApi {
     String applicationName, {
     bool cascade = true,
   }) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
-    try {
-      final response = await dio.delete<dynamic>(
-        '/api/v1/applications/${Uri.encodeComponent(applicationName)}',
-        queryParameters: <String, String>{'cascade': '$cascade'},
-      );
-      _throwIfRequestFailed(response);
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } finally {
-      dio.close(force: true);
-    }
+    await execute(
+      session,
+      appCall(Op.deleteApp, applicationName, query: {'cascade': cascade}),
+    );
   }
 
   @override
@@ -389,25 +407,21 @@ class NetworkArgoCdApi implements ArgoCdApi {
     required String version,
     bool force = false,
   }) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
-    try {
-      final response = await dio.delete<dynamic>(
-        '/api/v1/applications/${Uri.encodeComponent(applicationName)}/resource',
-        queryParameters: <String, dynamic>{
-          'namespace': namespace,
+    await execute(
+      session,
+      appCall(
+        Op.deleteResource,
+        applicationName,
+        query: {
+          'namespace': namespace == '-' ? '' : namespace,
           'resourceName': resourceName,
           'kind': kind,
           'group': group,
           'version': version,
           'force': force,
         },
-      );
-      _throwIfRequestFailed(response);
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } finally {
-      dio.close(force: true);
-    }
+      ),
+    );
   }
 
   @override
@@ -419,33 +433,29 @@ class NetworkArgoCdApi implements ArgoCdApi {
     String? containerName,
     int tailLines = 500,
   }) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
+    final args = {
+      'namespace': namespace,
+      'podName': podName,
+      'tailLines': tailLines,
+      'follow': false,
+      if (containerName != null && containerName.trim().isNotEmpty)
+        'container': containerName,
+    };
     try {
-      final response = await dio.get<dynamic>(
-        '/api/v1/applications/${Uri.encodeComponent(applicationName)}/logs',
-        queryParameters: <String, dynamic>{
-          'namespace': namespace,
-          'podName': podName,
-          'tailLines': tailLines,
-          'follow': false,
-          if (containerName != null && containerName.trim().isNotEmpty)
-            'container': containerName,
-        },
-        options: Options(responseType: ResponseType.plain),
+      return parseString(
+        (await execute(
+          session,
+          appCall(Op.logs, applicationName, query: args),
+        ))['content'],
       );
-      _throwIfRequestFailed(response);
-      return _extractLogContent(response.data);
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } on FormatException catch (error) {
-      throw ArgoCdException('Failed to parse log output: ${error.message}');
-    } catch (error) {
-      if (error is ArgoCdException) {
-        rethrow;
-      }
-      throw ArgoCdException('Failed to load resource logs.');
-    } finally {
-      dio.close(force: true);
+    } on ArgoCdException catch (error) {
+      if (error.status != 404) rethrow;
+      return parseString(
+        (await execute(
+          session,
+          appCall(Op.podLogs, applicationName, query: args),
+        ))['content'],
+      );
     }
   }
 
@@ -459,144 +469,75 @@ class NetworkArgoCdApi implements ArgoCdApi {
     required String group,
     required String version,
   }) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
+    final ns = namespace == '-' ? '' : namespace;
+    final args = {
+      'namespace': ns,
+      'kind': kind,
+      'group': group,
+      'version': version,
+    };
     try {
-      final encodedApp = Uri.encodeComponent(applicationName);
-      final queryParams = <String, dynamic>{
-        'namespace': namespace,
-        'name': resourceName,
-        'kind': kind,
-        'group': group,
-        'version': version,
-      };
-
-      // Try managed-resources endpoint first — it returns both targetState
-      // and liveState which enables the diff view for out-of-sync resources.
-      final managedResponse = await dio.get<dynamic>(
-        '/api/v1/applications/$encodedApp/managed-resources',
-        queryParameters: queryParams,
+      final managed = await execute(
+        session,
+        appCall(
+          Op.managed,
+          applicationName,
+          query: {...args, 'name': resourceName},
+        ),
       );
-
-      if ((managedResponse.statusCode ?? 500) < 400) {
-        final body = parseMap(managedResponse.data);
-        final items = parseList(body['items']);
-
-        for (final dynamic item in items) {
-          final map = parseMap(item);
-          if (map['name']?.toString() == resourceName &&
-              map['kind']?.toString() == kind &&
-              map['namespace']?.toString() == namespace) {
-            final liveState = map['liveState'];
-            final targetState = map['targetState'];
-            if (liveState != null) {
-              // Diff predicted vs normalized like ArgoCD's UI; raw target vs
-              // live shows every server-defaulted field as drift.
-              final envelope = <String, dynamic>{
-                'manifest': liveState,
-                'targetState':
-                    _nonEmpty(map['predictedLiveState'] as String?) ??
-                    targetState,
-                'liveState':
-                    _nonEmpty(map['normalizedLiveState'] as String?) ??
-                    liveState,
-              };
-              return jsonEncode(envelope);
-            }
-          }
+      for (final dynamic item in parseList(managed['items'])) {
+        final map = parseMap(item);
+        if (map['name'] == resourceName &&
+            map['kind'] == kind &&
+            parseString(map['namespace']) == ns &&
+            parseString(map['group']) == group &&
+            map['liveState'] != null) {
+          return jsonEncode({
+            'manifest': map['liveState'],
+            'targetState':
+                _nonEmpty(map['predictedLiveState'] as String?) ??
+                map['targetState'],
+            'liveState':
+                _nonEmpty(map['normalizedLiveState'] as String?) ??
+                map['liveState'],
+          });
         }
       }
-
-      // Fall back to the resource endpoint (no diff data, but manifest works).
-      final response = await dio.get<dynamic>(
-        '/api/v1/applications/$encodedApp/resource',
-        queryParameters: <String, dynamic>{
-          'namespace': namespace,
-          'resourceName': resourceName,
-          'kind': kind,
-          'group': group,
-          'version': version,
-        },
-      );
-      _throwIfRequestFailed(response);
-      final data = response.data;
-      if (data is String) {
-        return data;
-      }
-      return jsonEncode(data);
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } catch (error) {
-      if (error is ArgoCdException) {
-        rethrow;
-      }
-      throw const ArgoCdException('Failed to load resource manifest.');
-    } finally {
-      dio.close(force: true);
+    } on ArgoCdException catch (e) {
+      if (e.status != 403 && e.status != 404) rethrow;
     }
+    return jsonEncode(
+      await execute(
+        session,
+        appCall(
+          Op.resource,
+          applicationName,
+          query: {...args, 'resourceName': resourceName},
+        ),
+      ),
+    );
   }
 
   @override
   Future<List<ManagedResource>> fetchManagedResources(
     AppSession session,
     String applicationName,
-  ) async {
-    final dio = _createDio(session.serverUrl, token: session.token);
-    try {
-      final encodedApp = Uri.encodeComponent(applicationName);
-      final response = await dio.get<dynamic>(
-        '/api/v1/applications/$encodedApp/managed-resources',
-      );
-      _throwIfRequestFailed(response);
-      final body = parseMap(response.data);
-      final items = parseList(body['items']);
-      return items.map((dynamic item) {
-        final map = parseMap(item);
-        return ManagedResource(
-          kind: parseString(map['kind'], fallback: 'Resource'),
-          name: parseString(map['name'], fallback: 'Unknown'),
-          namespace: parseString(map['namespace'], fallback: '-'),
-          group: parseString(map['group'], fallback: ''),
-          targetState: map['targetState'] as String?,
-          liveState: map['liveState'] as String?,
-          normalizedLiveState: map['normalizedLiveState'] as String?,
-          predictedLiveState: map['predictedLiveState'] as String?,
-          modified: map['modified'] is bool ? map['modified'] as bool : null,
-        );
-      }).toList();
-    } on DioException catch (error) {
-      throw ArgoCdException(_formatDioError(error));
-    } catch (error) {
-      if (error is ArgoCdException) {
-        rethrow;
-      }
-      throw const ArgoCdException('Failed to load managed resources.');
-    } finally {
-      dio.close(force: true);
-    }
-  }
-
-  Future<String> _fetchUsername({
-    required String serverUrl,
-    required String token,
-    required String fallback,
-  }) async {
-    final dio = _createDio(serverUrl, token: token);
-    try {
-      final response = await dio.get<dynamic>('/api/v1/account/userinfo');
-      if ((response.statusCode ?? 500) >= 400) {
-        return fallback;
-      }
-
-      final body = parseMap(response.data);
-      return body['username']?.toString() ?? fallback;
-    } catch (_) {
-      return fallback;
-    } finally {
-      dio.close(force: true);
-    }
-  }
-
-  Dio _createDio(String serverUrl, {String? token}) {
+  ) => _list(
+    session,
+    appCall(Op.managed, applicationName),
+    (map) => ManagedResource(
+      kind: parseString(map['kind'], fallback: 'Resource'),
+      name: parseString(map['name'], fallback: 'Unknown'),
+      namespace: parseString(map['namespace'], fallback: '-'),
+      group: parseString(map['group'], fallback: ''),
+      targetState: map['targetState'] as String?,
+      liveState: map['liveState'] as String?,
+      normalizedLiveState: map['normalizedLiveState'] as String?,
+      predictedLiveState: map['predictedLiveState'] as String?,
+      modified: map['modified'] is bool ? map['modified'] as bool : null,
+    ),
+  );
+  Dio _createDio(String serverUrl, {String? token, bool streaming = false}) {
     final dio = Dio(
       BaseOptions(
         baseUrl: _normalizedServerUrl(serverUrl),
@@ -608,8 +549,7 @@ class NetworkArgoCdApi implements ArgoCdApi {
       ),
     );
 
-    dio.httpClientAdapter = createNativeAdapter();
-    dio.addSentry();
+    dio.httpClientAdapter = streaming ? watchAdapter() : adapter();
     dio.options.headers['User-Agent'] = 'ArgoCdFlutter/1.0';
     if (token != null && token.isNotEmpty) {
       dio.options.headers['Authorization'] = 'Bearer $token';
@@ -620,17 +560,19 @@ class NetworkArgoCdApi implements ArgoCdApi {
 
   void _throwIfRequestFailed(Response<dynamic> response) {
     final status = response.statusCode ?? 500;
-    if (status >= 400) {
+    if (status < 200 || status >= 300) {
       final body = parseMap(response.data);
       throw ArgoCdException(
         _extractErrorMessage(body) ?? 'Request failed with HTTP $status.',
+        status: status,
       );
     }
   }
 }
 
 class ArgoCdException implements Exception {
-  const ArgoCdException(this.message);
+  const ArgoCdException(this.message, {this.status});
+  final int? status;
 
   final String message;
 
@@ -674,6 +616,9 @@ String? _extractErrorMessage(Map<String, dynamic> body) {
 
 String _extractLogContent(dynamic data) {
   if (data is String) {
+    if (data.trimLeft().startsWith('[')) {
+      return _extractLogContent(jsonDecode(data));
+    }
     final lines = data
         .split('\n')
         .map((String line) => line.trim())
@@ -701,7 +646,7 @@ String _extractLogContent(dynamic data) {
 }
 
 String _extractLogLineContent(dynamic item) {
-  final result = parseMap(parseMap(item)['result']);
+  final result = parseMap(parseMap(item)['result'] ?? item);
   final content = result['content'];
   if (content is String) {
     return content;

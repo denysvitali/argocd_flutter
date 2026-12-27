@@ -168,13 +168,8 @@ String? _resourceDetail(
   if (resource.healthMessage.isNotEmpty) {
     return resource.healthMessage;
   }
-  if (resource.isApplication) {
-    for (final child in knownApplications) {
-      if (child.name == resource.name) {
-        return summarizeApplicationProblem(child);
-      }
-    }
-  }
+  final child = resource.childApplication(knownApplications);
+  if (child != null) return summarizeApplicationProblem(child);
   if (resource.status.toLowerCase() == 'outofsync') {
     return 'Live state differs from Git';
   }

@@ -1,6 +1,8 @@
 import 'dart:ui' show ImageFilter;
 
 import 'package:argocd_flutter/core/models/app_session.dart';
+import 'package:argocd_flutter/core/models/argo_application.dart';
+import 'package:argocd_flutter/core/models/argo_project.dart';
 import 'package:argocd_flutter/core/models/health_event.dart';
 import 'package:argocd_flutter/core/services/app_controller.dart';
 import 'package:argocd_flutter/core/services/theme_controller.dart';
@@ -11,15 +13,16 @@ import 'package:argocd_flutter/features/dashboard/dashboard_screen.dart';
 import 'package:argocd_flutter/features/projects/project_detail_screen.dart';
 import 'package:argocd_flutter/features/projects/projects_screen.dart';
 import 'package:argocd_flutter/features/settings/settings_screen.dart';
-import 'package:argocd_flutter/core/models/argo_application.dart';
-import 'package:argocd_flutter/core/models/argo_project.dart';
 import 'package:argocd_flutter/ui/app_colors.dart';
 import 'package:argocd_flutter/ui/argo_logo.dart';
 import 'package:argocd_flutter/ui/design_tokens.dart';
 import 'package:argocd_flutter/ui/shared_widgets.dart';
-import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
+
+import '../core/api/operation.dart';
+import '../features/explore/explore_screen.dart';
+import '../features/explore/tool_screen.dart';
 
 const _textFont = AppFonts.text;
 const _displayFont = AppFonts.display;
@@ -40,7 +43,7 @@ ColorScheme _buildColorScheme(Brightness brightness) {
       onPrimaryContainer: const Color(0xFFB8ECF5),
       secondary: AppColors.orange,
       onSecondary: Colors.white,
-      secondaryContainer: const Color(0xFF2C2C2E),
+      secondaryContainer: const Color(0xFF223344),
       onSecondaryContainer: const Color(0xFFF5F5F7),
       tertiary: const Color(0xFF5E5CE6),
       onTertiary: Colors.white,
@@ -52,20 +55,20 @@ ColorScheme _buildColorScheme(Brightness brightness) {
       onErrorContainer: const Color(0xFFFFB4AE),
       surface: AppColors.darkBackground,
       onSurface: const Color(0xFFF5F5F7),
-      onSurfaceVariant: const Color(0xFF98989F),
+      onSurfaceVariant: const Color(0xFFA4B6C8),
       surfaceDim: AppColors.darkBackground,
-      surfaceBright: const Color(0xFF2C2C2E),
-      surfaceContainerLowest: const Color(0xFF0C0C0E),
+      surfaceBright: const Color(0xFF223344),
+      surfaceContainerLowest: const Color(0xFF101D29),
       surfaceContainerLow: AppColors.darkSurface,
       surfaceContainer: AppColors.darkSurface,
       surfaceContainerHigh: AppColors.darkSurfaceElevated,
-      surfaceContainerHighest: const Color(0xFF3A3A3C),
+      surfaceContainerHighest: const Color(0xFF2C4152),
       outline: const Color(0xFF545458),
       outlineVariant: AppColors.darkBorder,
       shadow: Colors.black,
       scrim: Colors.black,
       inverseSurface: const Color(0xFFF2F2F7),
-      onInverseSurface: const Color(0xFF1C1C1E),
+      onInverseSurface: const Color(0xFF132435),
       inversePrimary: AppColors.teal,
       surfaceTint: Colors.transparent,
     );
@@ -89,19 +92,19 @@ ColorScheme _buildColorScheme(Brightness brightness) {
     onErrorContainer: const Color(0xFF8C1A13),
     surface: AppColors.canvas,
     onSurface: AppColors.ink,
-    onSurfaceVariant: const Color(0xFF6C6C72),
-    surfaceDim: const Color(0xFFE5E5EA),
+    onSurfaceVariant: const Color(0xFF51677A),
+    surfaceDim: const Color(0xFFDCE6EF),
     surfaceBright: Colors.white,
     surfaceContainerLowest: Colors.white,
     surfaceContainerLow: Colors.white,
-    surfaceContainer: const Color(0xFFF7F7FA),
-    surfaceContainerHigh: const Color(0xFFEFEFF4),
-    surfaceContainerHighest: const Color(0xFFE5E5EA),
+    surfaceContainer: const Color(0xFFF7FAFC),
+    surfaceContainerHigh: const Color(0xFFE9F0F5),
+    surfaceContainerHighest: const Color(0xFFDCE6EF),
     outline: AppColors.gray4,
-    outlineVariant: const Color(0xFFE3E3E8),
+    outlineVariant: const Color(0xFFDCE5ED),
     shadow: Colors.black,
     scrim: Colors.black,
-    inverseSurface: const Color(0xFF1C1C1E),
+    inverseSurface: const Color(0xFF132435),
     onInverseSurface: const Color(0xFFF5F5F7),
     inversePrimary: AppColors.tealBright,
     surfaceTint: Colors.transparent,
@@ -148,7 +151,7 @@ TextTheme _buildTextTheme(ColorScheme scheme) {
     displayMedium: display(42, FontWeight.w700, -1.1, 1.1),
     displaySmall: display(34, FontWeight.w700, -0.8, 1.12),
     // Large Title
-    headlineLarge: display(32, FontWeight.w700, -0.7),
+    headlineLarge: display(30, FontWeight.w700, -0.7),
     // Title 1
     headlineMedium: display(27, FontWeight.w700, -0.5),
     // Title 2
@@ -181,12 +184,10 @@ ThemeData _buildAppTheme(Brightness brightness) {
   final isDark = brightness == Brightness.dark;
   final scheme = _buildColorScheme(brightness);
   final textTheme = _buildTextTheme(scheme);
-  final fill = isDark ? const Color(0xFF1C1C1E) : const Color(0xFFE9E9EE);
+  final fill = isDark ? const Color(0xFF132435) : const Color(0xFFE9E9EE);
   final cardColor = scheme.surfaceContainerLow;
-  final barColor = isDark ? const Color(0xFF121214) : const Color(0xFFF9F9FB);
-  final inactiveTab = isDark
-      ? const Color(0xFF8E8E93)
-      : const Color(0xFF8E8E93);
+  final barColor = scheme.surfaceContainerLow;
+  final inactiveTab = scheme.onSurfaceVariant;
   const hairline = 0.5;
 
   RoundedRectangleBorder rounded(BorderRadius radius) =>
@@ -541,12 +542,12 @@ ThemeData _buildAppTheme(Brightness brightness) {
       shape: rounded(AppRadius.lg),
     ),
     navigationBarTheme: NavigationBarThemeData(
-      height: 62,
+      height: 68,
       backgroundColor: barColor,
       surfaceTintColor: Colors.transparent,
       shadowColor: Colors.transparent,
       elevation: 0,
-      indicatorColor: Colors.transparent,
+      indicatorColor: scheme.primaryContainer,
       overlayColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
       labelPadding: const EdgeInsets.only(top: 2),
       labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
@@ -563,7 +564,7 @@ ThemeData _buildAppTheme(Brightness brightness) {
       iconTheme: WidgetStateProperty.resolveWith<IconThemeData>((states) {
         final selected = states.contains(WidgetState.selected);
         return IconThemeData(
-          size: 25,
+          size: 23,
           color: selected ? scheme.primary : inactiveTab,
         );
       }),
@@ -598,8 +599,8 @@ ThemeData _buildAppTheme(Brightness brightness) {
     sliderTheme: SliderThemeData(
       activeTrackColor: scheme.primary,
       inactiveTrackColor: isDark
-          ? const Color(0xFF3A3A3C)
-          : const Color(0xFFE3E3E8),
+          ? const Color(0xFF2C4152)
+          : const Color(0xFFDCE5ED),
       thumbColor: Colors.white,
       overlayColor: Colors.transparent,
       trackHeight: 4,
@@ -622,7 +623,7 @@ ThemeData _buildAppTheme(Brightness brightness) {
         if (states.contains(WidgetState.selected)) {
           return AppColors.healthy;
         }
-        return isDark ? const Color(0xFF39393D) : const Color(0xFFE3E3E8);
+        return isDark ? const Color(0xFF39393D) : const Color(0xFFDCE5ED);
       }),
       trackOutlineColor: const WidgetStatePropertyAll<Color>(
         Colors.transparent,
@@ -732,6 +733,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  final _applications = GlobalKey<ApplicationsScreenState>();
   bool _pagesInitialized = false;
   late final List<Widget> _pages;
 
@@ -803,8 +805,13 @@ class _HomeShellState extends State<HomeShell> {
           controller: widget.controller,
           onOpenApplication: _openApplication,
           onShowSearch: _showQuickSearch,
+          onShowApplications: (filter) {
+            _applications.currentState?.showFilter(filter);
+            _selectTab(1);
+          },
         ),
         ApplicationsScreen(
+          key: _applications,
           controller: widget.controller,
           onOpenApplication: _openApplication,
         ),
@@ -812,6 +819,7 @@ class _HomeShellState extends State<HomeShell> {
           controller: widget.controller,
           onOpenProject: _openProject,
         ),
+        ExploreScreen(controller: widget.controller),
         SettingsScreen(
           controller: widget.controller,
           themeController: widget.themeController,
@@ -881,7 +889,9 @@ class _HomeShellState extends State<HomeShell> {
                     NavigationDestination(
                       icon: Icon(destination.icon),
                       selectedIcon: Icon(destination.selectedIcon),
-                      label: destination.label,
+                      label: destination.label == 'Applications'
+                          ? 'Apps'
+                          : destination.label,
                       tooltip: destination.label,
                     ),
                 ],
@@ -898,6 +908,7 @@ class _HomeShellState extends State<HomeShell> {
         controller: widget.controller,
         onOpenApplication: _openApplication,
         onOpenProject: _openProject,
+        onOpenTool: (op) => openTool(context, widget.controller, ApiCall(op)),
       ),
     );
   }
@@ -936,6 +947,12 @@ const List<_ShellDestination> _shellDestinations = <_ShellDestination>[
     label: 'Projects',
     icon: Icons.folder_outlined,
     selectedIcon: Icons.folder,
+    maxContentWidth: 980,
+  ),
+  _ShellDestination(
+    label: 'Explore',
+    icon: Icons.explore_outlined,
+    selectedIcon: Icons.explore_rounded,
     maxContentWidth: 980,
   ),
   _ShellDestination(
@@ -1185,13 +1202,19 @@ class _ShellSidebar extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 14),
-              for (var i = 0; i < _shellDestinations.length; i++)
-                _SidebarItem(
-                  destination: _shellDestinations[i],
-                  selected: i == selectedIndex,
-                  onTap: () => onDestinationSelected(i),
+              Expanded(
+                child: ListView(
+                  padding: EdgeInsets.zero,
+                  children: [
+                    for (var i = 0; i < _shellDestinations.length; i++)
+                      _SidebarItem(
+                        destination: _shellDestinations[i],
+                        selected: i == selectedIndex,
+                        onTap: () => onDestinationSelected(i),
+                      ),
+                  ],
                 ),
-              const Spacer(),
+              ),
               if (session != null)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -1399,14 +1422,16 @@ class _ShellSearchDelegate extends SearchDelegate<void> {
     required this.controller,
     required this.onOpenApplication,
     required this.onOpenProject,
+    required this.onOpenTool,
   });
+  final ValueChanged<Op> onOpenTool;
 
   final AppController controller;
   final ValueChanged<String> onOpenApplication;
   final ValueChanged<String> onOpenProject;
 
   @override
-  String get searchFieldLabel => 'Search applications or projects';
+  String get searchFieldLabel => 'Search apps, projects or tools';
 
   @override
   ThemeData appBarTheme(BuildContext context) {
@@ -1468,7 +1493,7 @@ class _ShellSearchDelegate extends SearchDelegate<void> {
           if (normalizedQuery.isEmpty) {
             return true;
           }
-          return app.name.toLowerCase().contains(normalizedQuery) ||
+          return app.qualifiedName.toLowerCase().contains(normalizedQuery) ||
               app.project.toLowerCase().contains(normalizedQuery) ||
               app.namespace.toLowerCase().contains(normalizedQuery);
         })
@@ -1483,14 +1508,19 @@ class _ShellSearchDelegate extends SearchDelegate<void> {
         })
         .toList(growable: false);
 
-    if (matchingApplications.isEmpty && matchingProjects.isEmpty) {
+    final tools = destinations.values
+        .expand((items) => items)
+        .where((item) => matchesDestination(item, normalizedQuery));
+    if (matchingApplications.isEmpty &&
+        matchingProjects.isEmpty &&
+        tools.isEmpty) {
       return Center(
         child: Padding(
           padding: kPagePadding,
           child: const EmptyStateCard(
             icon: Icons.search_off_rounded,
             title: 'No results',
-            subtitle: 'No applications or projects match this search.',
+            subtitle: 'Try an app, project or service name.',
           ),
         ),
       );
@@ -1510,11 +1540,11 @@ class _ShellSearchDelegate extends SearchDelegate<void> {
                     icon: Icons.dashboard_rounded,
                     color: AppColors.healthColor(application.healthStatus),
                   ),
-                  title: application.name,
+                  title: application.displayName,
                   subtitle: '${application.project} / ${application.namespace}',
                   onTap: () {
                     close(context, null);
-                    onOpenApplication(application.name);
+                    onOpenApplication(application.qualifiedName);
                   },
                 ),
             ],
@@ -1543,6 +1573,24 @@ class _ShellSearchDelegate extends SearchDelegate<void> {
                 ),
             ],
           ),
+        if (tools.isNotEmpty) ...[
+          if (matchingApplications.isNotEmpty || matchingProjects.isNotEmpty)
+            const SizedBox(height: 24),
+          GroupedList(
+            header: 'Explore',
+            dividerIndent: 62,
+            children: [
+              for (final item in tools)
+                DestinationRow(
+                  item: item,
+                  onTap: () {
+                    close(context, null);
+                    onOpenTool(item.$1);
+                  },
+                ),
+            ],
+          ),
+        ],
       ],
     );
   }

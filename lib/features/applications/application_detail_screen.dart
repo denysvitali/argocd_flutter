@@ -1,3 +1,4 @@
+import 'package:argocd_flutter/core/api/operation.dart';
 import 'package:argocd_flutter/core/models/argo_application.dart';
 import 'package:argocd_flutter/core/services/app_controller.dart';
 import 'package:argocd_flutter/core/utils/app_diagnosis.dart';
@@ -8,12 +9,16 @@ import 'package:argocd_flutter/ui/resource_icons.dart';
 import 'package:argocd_flutter/ui/shared_widgets.dart';
 import 'package:flutter/material.dart';
 
+import '../explore/tool_actions.dart';
+import '../explore/tool_screen.dart';
+import '../projects/project_detail_screen.dart';
 import 'app_diff_screen.dart';
 import 'log_viewer_screen.dart';
 import 'manifest_viewer_screen.dart';
 import 'pods_screen.dart';
 import 'resource_map_screen.dart';
 import 'resource_tree_screen.dart';
+import 'sync_dialog.dart';
 
 /// Vertical gap between top-level sections.
 const double _kSectionGap = 28;
@@ -173,7 +178,7 @@ class _ApplicationDetailScreenState extends State<ApplicationDetailScreen>
                 actionInFlight: _actionInFlight,
                 onRefresh: _refresh,
                 onSync: _sync,
-                onDelete: _confirmDelete,
+                onMore: _more,
                 onDiff: _openDiff,
                 onRolledBack: _refresh,
               ),
@@ -210,6 +215,12 @@ class _ApplicationDetailScreenState extends State<ApplicationDetailScreen>
 
     try {
       await _future;
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -224,67 +235,36 @@ class _ApplicationDetailScreenState extends State<ApplicationDetailScreen>
       return;
     }
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Sync Application'),
-          content: Text(
-            'Sync \'${widget.applicationName}\'? '
-            'This will trigger a new sync operation.',
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Sync'),
-            ),
-          ],
-        );
+    final requested = await requestSync(
+      context,
+      widget.controller,
+      widget.applicationName,
+    );
+    if (requested && mounted) await _refresh();
+  }
+
+  Future<void> _more() async {
+    final app = _cachedApplication;
+    if (app == null) return;
+    final name = widget.applicationName;
+    final call = await chooseTool(context, name, [
+      ...applicationTools(name, running: app.operationPhase == 'Running'),
+      appCall(Op.deleteApp, name),
+    ]);
+    if (call == null || !mounted) return;
+    if (call.op == Op.deleteApp) return _confirmDelete();
+    final changed = await openTool(
+      context,
+      widget.controller,
+      call,
+      target: name,
+      seed: {
+        'revision': app.history.isEmpty
+            ? app.targetRevision
+            : app.history.last.revision,
       },
     );
-
-    if (confirmed != true || !mounted) {
-      return;
-    }
-
-    setState(() {
-      _actionInFlight = true;
-    });
-
-    try {
-      await widget.controller.syncApplication(widget.applicationName);
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Sync requested.')));
-      _future = widget.controller.loadApplication(
-        widget.applicationName,
-        refresh: true,
-      );
-      await _future;
-      if (mounted) {
-        setState(() {});
-      }
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.toString())));
-    } finally {
-      if (mounted) {
-        setState(() {
-          _actionInFlight = false;
-        });
-      }
-    }
+    if (mounted && changed == true) _reload();
   }
 
   Future<void> _confirmDelete() async {
@@ -292,7 +272,7 @@ class _ApplicationDetailScreenState extends State<ApplicationDetailScreen>
       return;
     }
 
-    bool cascade = true;
+    bool cascade = false;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
@@ -319,7 +299,7 @@ class _ApplicationDetailScreenState extends State<ApplicationDetailScreen>
                     ),
                     onChanged: (value) {
                       setState(() {
-                        cascade = value ?? true;
+                        cascade = value ?? false;
                       });
                     },
                   ),
@@ -389,7 +369,7 @@ class _DetailBody extends StatelessWidget {
     required this.actionInFlight,
     required this.onRefresh,
     required this.onSync,
-    required this.onDelete,
+    required this.onMore,
     required this.onDiff,
     required this.onRolledBack,
   });
@@ -401,7 +381,7 @@ class _DetailBody extends StatelessWidget {
   final bool actionInFlight;
   final Future<void> Function() onRefresh;
   final Future<void> Function() onSync;
-  final Future<void> Function() onDelete;
+  final Future<void> Function() onMore;
   final VoidCallback onDiff;
   final Future<void> Function() onRolledBack;
 
@@ -415,12 +395,12 @@ class _DetailBody extends StatelessWidget {
         final Widget tab = switch (tabController.index) {
           1 => _ResourcesTab(
             controller: controller,
-            applicationName: application.name,
+            applicationName: application.qualifiedName,
             resources: application.resources,
           ),
           2 => _HistoryTab(
             controller: controller,
-            applicationName: application.name,
+            applicationName: application.qualifiedName,
             history: application.history,
             onRolledBack: onRolledBack,
           ),
@@ -436,7 +416,7 @@ class _DetailBody extends StatelessWidget {
                 actionInFlight: actionInFlight,
                 onRefresh: onRefresh,
                 onSync: onSync,
-                onDelete: onDelete,
+                onMore: onMore,
                 onDiff: onDiff,
               ),
             ),
@@ -470,7 +450,7 @@ class _HeroHeader extends StatelessWidget {
     required this.actionInFlight,
     required this.onRefresh,
     required this.onSync,
-    required this.onDelete,
+    required this.onMore,
     required this.onDiff,
   });
 
@@ -478,7 +458,7 @@ class _HeroHeader extends StatelessWidget {
   final bool actionInFlight;
   final VoidCallback onRefresh;
   final VoidCallback onSync;
-  final VoidCallback onDelete;
+  final VoidCallback onMore;
   final VoidCallback onDiff;
 
   @override
@@ -495,7 +475,7 @@ class _HeroHeader extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            application.name,
+            application.displayName,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.headlineMedium,
@@ -572,10 +552,9 @@ class _HeroHeader extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: _ActionButton(
-                    icon: Icons.delete_outline,
-                    label: 'Delete',
-                    onPressed: actionInFlight ? null : onDelete,
-                    style: _ActionStyle.destructive,
+                    icon: Icons.more_horiz,
+                    label: 'More',
+                    onPressed: actionInFlight ? null : onMore,
                   ),
                 ),
               ],
@@ -614,7 +593,7 @@ class _StatusLabel extends StatelessWidget {
   }
 }
 
-enum _ActionStyle { standard, prominent, destructive }
+enum _ActionStyle { standard, prominent }
 
 /// iOS "contact card" style action: an equal-width rounded tile with a glyph
 /// above a short label.
@@ -647,9 +626,6 @@ class _ActionButton extends StatelessWidget {
         case _ActionStyle.prominent:
           background = scheme.primary;
           foreground = scheme.onPrimary;
-        case _ActionStyle.destructive:
-          background = scheme.surfaceContainerLow;
-          foreground = scheme.error;
         case _ActionStyle.standard:
           background = scheme.surfaceContainerLow;
           foreground = scheme.primary;
@@ -793,7 +769,7 @@ class _OverviewTab extends StatelessWidget {
             ),
             const SizedBox(height: _kSectionGap),
           ],
-          _StatusSection(application: application),
+          _StatusSection(controller: controller, application: application),
           const SizedBox(height: _kSectionGap),
           _ResourcesSection(controller: controller, application: application),
         ];
@@ -879,11 +855,15 @@ class _IssuesSectionState extends State<_IssuesSection> {
         builder: (_) => resource.isApplication
             ? ApplicationDetailScreen(
                 controller: controller,
-                applicationName: resource.name,
+                applicationName:
+                    resource
+                        .childApplication(controller.applications)
+                        ?.qualifiedName ??
+                    resource.applicationKey,
               )
             : ManifestViewerScreen(
                 controller: controller,
-                applicationName: widget.application.name,
+                applicationName: widget.application.qualifiedName,
                 namespace: resource.namespace,
                 resourceName: resource.name,
                 kind: resource.kind,
@@ -1037,7 +1017,8 @@ class _IssueRow extends StatelessWidget {
 }
 
 class _StatusSection extends StatelessWidget {
-  const _StatusSection({required this.application});
+  const _StatusSection({required this.controller, required this.application});
+  final AppController controller;
 
   final ArgoApplication application;
 
@@ -1060,7 +1041,19 @@ class _StatusSection extends StatelessWidget {
             color: AppColors.syncColor(application.syncStatus),
           ),
         ),
-        GroupedRow(title: 'Project', value: application.project),
+        GroupedRow(
+          title: 'Project',
+          value: application.project,
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => ProjectDetailScreen(
+                controller: controller,
+                projectName: application.project,
+              ),
+            ),
+          ),
+        ),
         GroupedRow(title: 'Namespace', value: application.namespace),
         GroupedRow(title: 'Phase', value: application.operationPhase),
       ],
@@ -1123,7 +1116,7 @@ class _ResourcesSection extends StatelessWidget {
               MaterialPageRoute<void>(
                 builder: (_) => ResourceMapScreen(
                   controller: controller,
-                  applicationName: application.name,
+                  applicationName: application.qualifiedName,
                 ),
               ),
             );
@@ -1141,7 +1134,7 @@ class _ResourcesSection extends StatelessWidget {
               MaterialPageRoute<void>(
                 builder: (_) => ResourceTreeScreen(
                   controller: controller,
-                  applicationName: application.name,
+                  applicationName: application.qualifiedName,
                 ),
               ),
             );
@@ -1159,7 +1152,7 @@ class _ResourcesSection extends StatelessWidget {
               MaterialPageRoute<void>(
                 builder: (_) => PodsScreen(
                   controller: controller,
-                  applicationName: application.name,
+                  applicationName: application.qualifiedName,
                 ),
               ),
             );
@@ -1289,12 +1282,35 @@ class _SourceSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GroupedList(
-      header: 'Source',
-      children: <Widget>[
-        _FactRow(label: 'Repository', value: application.repoUrl),
-        _FactRow(label: 'Path', value: application.path),
-        _FactRow(label: 'Target revision', value: application.targetRevision),
+    final sources = application.sources.isEmpty
+        ? [
+            ArgoSource(
+              application.repoUrl,
+              application.path,
+              application.targetRevision,
+              '',
+              '',
+            ),
+          ]
+        : application.sources;
+    return Column(
+      children: [
+        for (final (index, source) in sources.indexed) ...[
+          if (index > 0) const SizedBox(height: 16),
+          GroupedList(
+            header: sources.length == 1 ? 'Source' : 'Source ${index + 1}',
+            children: [
+              _FactRow(label: 'Repository', value: source.repo),
+              if (source.chart.isNotEmpty)
+                _FactRow(label: 'Chart', value: source.chart)
+              else
+                _FactRow(label: 'Path', value: source.path),
+              _FactRow(label: 'Target revision', value: source.revision),
+              if (source.ref.isNotEmpty)
+                _FactRow(label: 'Reference', value: source.ref),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -1846,7 +1862,7 @@ class _HistoryRow extends StatelessWidget {
         return AlertDialog(
           title: const Text('Rollback Application'),
           content: Text(
-            "Roll back '$applicationName' to revision ${entry.revision} (deploy #${entry.id})?",
+            "Roll back '$applicationName' to revision ${entry.revision} (deploy #${entry.id})? Extra resources will be kept.",
           ),
           actions: <Widget>[
             TextButton(

@@ -1,5 +1,4 @@
-import 'dart:async';
-
+import 'package:argocd_flutter/core/api/operation.dart';
 import 'package:argocd_flutter/core/models/argo_application.dart';
 import 'package:argocd_flutter/core/models/argo_project.dart';
 import 'package:argocd_flutter/core/services/app_controller.dart';
@@ -7,8 +6,11 @@ import 'package:argocd_flutter/ui/app_colors.dart';
 import 'package:argocd_flutter/ui/design_tokens.dart';
 import 'package:argocd_flutter/ui/error_retry_widget.dart';
 import 'package:argocd_flutter/ui/last_updated_text.dart';
+import 'package:argocd_flutter/ui/search_field.dart';
 import 'package:argocd_flutter/ui/shared_widgets.dart';
 import 'package:flutter/material.dart';
+
+import '../explore/tool_screen.dart';
 
 enum _SortOption { name, destinations, sourceRepos }
 
@@ -33,24 +35,12 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   String _query = '';
   _SortOption _sortOption = _SortOption.name;
   _ProjectFilter _activeFilter = _ProjectFilter.all;
-  Timer? _debounce;
 
   @override
   void dispose() {
     _searchController.dispose();
-    _debounce?.cancel();
-    super.dispose();
-  }
 
-  void _onSearchChanged(String value) {
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 300), () {
-      if (mounted) {
-        setState(() {
-          _query = value;
-        });
-      }
-    });
+    super.dispose();
   }
 
   List<ArgoProject> _sortProjects(List<ArgoProject> projects) {
@@ -93,7 +83,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
 
   void _clearAll() {
     _searchController.clear();
-    _debounce?.cancel();
+
     setState(() {
       _query = '';
       _activeFilter = _ProjectFilter.all;
@@ -160,14 +150,14 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
           .putIfAbsent(application.project, () => <ArgoApplication>[])
           .add(application);
     }
-    final lastRefreshedAt = widget.controller.lastRefreshedAt;
+    final lastRefreshedAt = widget.controller.projectsRefreshedAt;
     final footnoteStyle = theme.textTheme.bodySmall?.copyWith(
       color: scheme.onSurfaceVariant,
     );
 
     return Scaffold(
       body: RefreshIndicator(
-        onRefresh: () => widget.controller.refreshProjects(),
+        onRefresh: () => widget.controller.refreshFromUi(projects: true),
         child: ListView(
           padding: kPagePadding,
           children: <Widget>[
@@ -179,6 +169,15 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
+                  IconButton(
+                    tooltip: Op.createProject.title,
+                    icon: const Icon(Icons.add_circle_outline_rounded),
+                    onPressed: () => openTool(
+                      context,
+                      widget.controller,
+                      const ApiCall(Op.createProject),
+                    ),
+                  ),
                   _ProjectSortMenu(
                     value: _sortOption,
                     onChanged: (_SortOption option) {
@@ -192,22 +191,15 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                     color: scheme.primary,
                     onPressed: widget.controller.busy
                         ? null
-                        : () => widget.controller.refreshProjects(),
+                        : () => widget.controller.refreshFromUi(projects: true),
                     icon: const Icon(Icons.refresh_rounded),
                   ),
                 ],
               ),
-              bottom: _SearchField(
+              bottom: AppSearchField(
                 controller: _searchController,
-                onChanged: _onSearchChanged,
-                onClear: () {
-                  _searchController.clear();
-                  _debounce?.cancel();
-                  setState(() {
-                    _query = '';
-                  });
-                },
-                showClear: _query.isNotEmpty,
+                hint: 'Search projects, repos, clusters',
+                onChanged: (value) => setState(() => _query = value),
               ),
             ),
             const SizedBox(height: 12),
@@ -267,10 +259,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            if (widget.controller.errorMessage != null)
+            if (widget.controller.projectError != null)
               ErrorRetryWidget(
-                message: widget.controller.errorMessage!,
-                onRetry: () => widget.controller.refreshProjects(),
+                message: widget.controller.projectError!,
+                onRetry: () => widget.controller.refreshFromUi(projects: true),
               ),
             if (widget.controller.loadingProjects &&
                 !widget.controller.hasLoadedProjects)
@@ -334,72 +326,6 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                 },
               ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SearchField extends StatelessWidget {
-  const _SearchField({
-    required this.controller,
-    required this.onChanged,
-    required this.onClear,
-    required this.showClear,
-  });
-
-  final TextEditingController controller;
-  final ValueChanged<String> onChanged;
-  final VoidCallback onClear;
-  final bool showClear;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    return SizedBox(
-      height: 40,
-      child: TextField(
-        controller: controller,
-        onChanged: onChanged,
-        textAlignVertical: TextAlignVertical.center,
-        style: theme.textTheme.bodyLarge,
-        decoration: InputDecoration(
-          hintText: 'Search projects, repos, clusters',
-          filled: true,
-          fillColor: AppColors.fill(theme),
-          isDense: true,
-          contentPadding: const EdgeInsets.symmetric(vertical: 10),
-          border: OutlineInputBorder(
-            borderRadius: AppRadius.base,
-            borderSide: BorderSide.none,
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: AppRadius.base,
-            borderSide: BorderSide.none,
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: AppRadius.base,
-            borderSide: BorderSide.none,
-          ),
-          prefixIcon: Icon(
-            Icons.search_rounded,
-            size: 20,
-            color: scheme.onSurfaceVariant,
-          ),
-          prefixIconConstraints: const BoxConstraints(
-            minWidth: 36,
-            minHeight: 36,
-          ),
-          suffixIcon: showClear
-              ? IconButton(
-                  icon: const Icon(Icons.cancel_rounded, size: 18),
-                  onPressed: onClear,
-                  tooltip: 'Clear filter',
-                  color: AppColors.tertiaryLabel(theme),
-                )
-              : null,
         ),
       ),
     );

@@ -43,6 +43,9 @@ void main() {
     await _tapShellTab(tester, Icons.folder_outlined);
     await screenMatchesGolden(tester, 'projects_light');
 
+    await _tapShellTab(tester, Icons.explore_outlined);
+    await screenMatchesGolden(tester, 'explore_light');
+
     await _tapShellTab(tester, Icons.settings_outlined);
     await screenMatchesGolden(tester, 'settings_light');
   });
@@ -58,6 +61,9 @@ void main() {
 
     await _tapShellTab(tester, Icons.folder_outlined);
     await screenMatchesGolden(tester, 'projects_dark');
+
+    await _tapShellTab(tester, Icons.explore_outlined);
+    await screenMatchesGolden(tester, 'explore_dark');
 
     await _tapShellTab(tester, Icons.settings_outlined);
     await screenMatchesGolden(tester, 'settings_dark');

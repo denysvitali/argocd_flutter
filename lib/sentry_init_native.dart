@@ -29,40 +29,31 @@ class _SentryHttpOverrides extends HttpOverrides {
     final client = prev != null
         ? prev.createHttpClient(context)
         : super.createHttpClient(context);
-    client.badCertificateCallback =
-        (cert, host, port) => host == sentryHost;
+    client.badCertificateCallback = (cert, host, port) => host == sentryHost;
     return client;
   }
 }
 
-Future<void> initSentryForPlatform(
-  Future<void> Function() appRunner,
-) async {
+Future<void> initSentryForPlatform(Future<void> Function() appRunner) async {
   // Trust the self-hosted Sentry certificate before the SDK
   // creates its internal HTTP transport.
-  HttpOverrides.global =
-      _SentryHttpOverrides(HttpOverrides.current);
+  HttpOverrides.global = _SentryHttpOverrides(HttpOverrides.current);
 
   await SentryFlutter.init((options) {
     options
       ..dsn = sentryDsn
-      ..sendDefaultPii = true
+      ..sendDefaultPii = false
       ..tracesSampleRate = 1.0
-      ..profilesSampleRate = 1.0
-      ..release =
-          _sentryRelease.isNotEmpty ? _sentryRelease : null
+      ..release = _sentryRelease.isNotEmpty ? _sentryRelease : null
       ..environment = kReleaseMode ? 'production' : 'debug'
       // ANR detection disabled — background ANRs on Android are
       // almost always false positives and native-layer ANR events
       // bypass Dart's beforeSend filter.
       ..anrEnabled = false
-      // ── Breadcrumb limits ──
-      ..maxBreadcrumbs = 250
-      // ── Attach screenshots on errors ──
-      ..attachScreenshot = true
-      // ── Session replay ──
-      ..replay.sessionSampleRate = 1.0
-      ..replay.onErrorSampleRate = 1.0
+      // Screens can contain credentials, manifests and one-time tokens.
+      ..attachScreenshot = false
+      ..replay.sessionSampleRate = 0
+      ..replay.onErrorSampleRate = 0
       // Print Sentry diagnostics to console in debug builds.
       ..debug = kDebugMode
       // ── Filter noisy events ──
@@ -100,7 +91,7 @@ Future<void> _pingSentry() async {
     client.close();
   }
 
-  if (statusCode != null && statusCode >= 500) {
+  if (statusCode >= 500) {
     debugPrint(
       '[Sentry] Server returned HTTP $statusCode — '
       'the Sentry instance appears unhealthy. '
@@ -142,10 +133,7 @@ bool _isTransientNetworkEvent(SentryEvent event) {
   return false;
 }
 
-FutureOr<SentryEvent?> _beforeSend(
-  SentryEvent event,
-  Hint hint,
-) {
+FutureOr<SentryEvent?> _beforeSend(SentryEvent event, Hint hint) {
   // Drop background ANRs — on Android these are almost always
   // false positives caused by the OS deprioritising the app.
   for (final exception in event.exceptions ?? <SentryException>[]) {

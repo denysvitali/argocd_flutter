@@ -1,4 +1,5 @@
 /// Defensive JSON parsing helpers used across all model factories.
+library;
 
 /// Safely extracts a `Map<String, dynamic>` from [value].
 ///

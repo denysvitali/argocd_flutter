@@ -7,7 +7,7 @@ import 'test_helpers.dart';
 
 void main() {
   group('HomeShell', () {
-    testWidgets('displays all four bottom navigation tabs', (
+    testWidgets('displays all five bottom navigation tabs', (
       WidgetTester tester,
     ) async {
       final controller = await createAuthenticatedController();
@@ -24,7 +24,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Dashboard'), findsWidgets);
-      expect(find.text('Applications'), findsWidgets);
+      expect(find.text('Apps'), findsWidgets);
+      expect(find.text('Explore'), findsWidgets);
       expect(find.text('Projects'), findsWidgets);
       expect(find.text('Settings'), findsWidgets);
     });

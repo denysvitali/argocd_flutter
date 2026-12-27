@@ -103,10 +103,10 @@ class HealthMonitor extends ChangeNotifier {
     final now = DateTime.now();
 
     for (final app in applications) {
-      final prev = _previousState[app.name];
+      final prev = _previousState[app.qualifiedName];
       if (prev == null) {
         // New application — seed it, no event.
-        _previousState[app.name] = _AppSnapshot(
+        _previousState[app.qualifiedName] = _AppSnapshot(
           healthStatus: app.healthStatus,
           syncStatus: app.syncStatus,
           operationPhase: app.operationPhase,
@@ -114,8 +114,8 @@ class HealthMonitor extends ChangeNotifier {
         continue;
       }
 
-      if (_mutedApps.contains(app.name)) {
-        _previousState[app.name] = _AppSnapshot(
+      if (_mutedApps.contains(app.qualifiedName)) {
+        _previousState[app.qualifiedName] = _AppSnapshot(
           healthStatus: app.healthStatus,
           syncStatus: app.syncStatus,
           operationPhase: app.operationPhase,
@@ -130,7 +130,7 @@ class HealthMonitor extends ChangeNotifier {
         if (currHealth == 'degraded') {
           newEvents.add(
             HealthEvent(
-              applicationName: app.name,
+              applicationName: app.qualifiedName,
               kind: HealthEventKind.degraded,
               previousValue: prev.healthStatus,
               currentValue: app.healthStatus,
@@ -140,7 +140,7 @@ class HealthMonitor extends ChangeNotifier {
         } else if (currHealth == 'healthy' && prevHealth == 'degraded') {
           newEvents.add(
             HealthEvent(
-              applicationName: app.name,
+              applicationName: app.qualifiedName,
               kind: HealthEventKind.recovered,
               previousValue: prev.healthStatus,
               currentValue: app.healthStatus,
@@ -157,7 +157,7 @@ class HealthMonitor extends ChangeNotifier {
         if (currSync != 'synced') {
           newEvents.add(
             HealthEvent(
-              applicationName: app.name,
+              applicationName: app.qualifiedName,
               kind: HealthEventKind.drifted,
               previousValue: prev.syncStatus,
               currentValue: app.syncStatus,
@@ -167,7 +167,7 @@ class HealthMonitor extends ChangeNotifier {
         } else if (currSync == 'synced' && prevSync != 'synced') {
           newEvents.add(
             HealthEvent(
-              applicationName: app.name,
+              applicationName: app.qualifiedName,
               kind: HealthEventKind.synced,
               previousValue: prev.syncStatus,
               currentValue: app.syncStatus,
@@ -183,7 +183,7 @@ class HealthMonitor extends ChangeNotifier {
       if (prevOp != currOp && currOp == 'failed') {
         newEvents.add(
           HealthEvent(
-            applicationName: app.name,
+            applicationName: app.qualifiedName,
             kind: HealthEventKind.operationFailed,
             previousValue: prev.operationPhase,
             currentValue: app.operationPhase,
@@ -192,7 +192,7 @@ class HealthMonitor extends ChangeNotifier {
         );
       }
 
-      _previousState[app.name] = _AppSnapshot(
+      _previousState[app.qualifiedName] = _AppSnapshot(
         healthStatus: app.healthStatus,
         syncStatus: app.syncStatus,
         operationPhase: app.operationPhase,
@@ -201,7 +201,7 @@ class HealthMonitor extends ChangeNotifier {
 
     // Remove apps that no longer exist.
     final currentNames = applications
-        .map((ArgoApplication a) => a.name)
+        .map((ArgoApplication a) => a.qualifiedName)
         .toSet();
     _previousState.removeWhere((String key, _) => !currentNames.contains(key));
 
@@ -224,7 +224,7 @@ class HealthMonitor extends ChangeNotifier {
 
   void _seedBaseline(List<ArgoApplication> applications) {
     for (final app in applications) {
-      _previousState[app.name] = _AppSnapshot(
+      _previousState[app.qualifiedName] = _AppSnapshot(
         healthStatus: app.healthStatus,
         syncStatus: app.syncStatus,
         operationPhase: app.operationPhase,

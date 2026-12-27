@@ -9,23 +9,18 @@ import 'sentry_config.dart';
 
 const _sentryRelease = String.fromEnvironment('SENTRY_RELEASE');
 
-Future<void> initSentryForPlatform(
-  Future<void> Function() appRunner,
-) async {
+Future<void> initSentryForPlatform(Future<void> Function() appRunner) async {
   await SentryFlutter.init((options) {
     options
       ..dsn = sentryDsn
-      ..sendDefaultPii = true
+      ..sendDefaultPii = false
       ..tracesSampleRate = 1.0
-      ..profilesSampleRate = 1.0
-      ..release =
-          _sentryRelease.isNotEmpty ? _sentryRelease : null
+      ..release = _sentryRelease.isNotEmpty ? _sentryRelease : null
       ..environment = kReleaseMode ? 'production' : 'debug'
-      // ── Breadcrumb limits ──
-      ..maxBreadcrumbs = 250
-      // ── Session replay ──
-      ..replay.sessionSampleRate = 1.0
-      ..replay.onErrorSampleRate = 1.0
+      // Screens can contain credentials, manifests and one-time tokens.
+      ..attachScreenshot = false
+      ..replay.sessionSampleRate = 0
+      ..replay.onErrorSampleRate = 0
       // Print Sentry diagnostics to console in debug builds.
       ..debug = kDebugMode
       // ── Filter noisy events ──
@@ -64,10 +59,7 @@ bool _isTransientNetworkEvent(SentryEvent event) {
   return false;
 }
 
-FutureOr<SentryEvent?> _beforeSend(
-  SentryEvent event,
-  Hint hint,
-) {
+FutureOr<SentryEvent?> _beforeSend(SentryEvent event, Hint hint) {
   // Drop transient network errors (DNS, timeout, etc.) — these
   // are expected when the device briefly loses connectivity.
   if (_isTransientNetworkEvent(event)) {

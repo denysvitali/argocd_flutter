@@ -1,59 +1,48 @@
 import 'package:flutter/material.dart';
 
-/// ArgoCD-matched color palette.
-///
-/// Colors are sourced directly from the ArgoCD web UI
-/// (`argo-ui/src/styles/config.scss`, `argo-ui/v2/styles/colors.scss`,
-/// and `colors.ts`).
-/// App color palette.
-///
-/// The palette follows Apple's Human Interface Guidelines: neutral grouped
-/// backgrounds, white (light) / near-black (dark) content surfaces, a single
-/// brand tint (Argo teal) and the system status hues for health/sync state.
-/// Status colors are mid-tone so they read on both light and dark surfaces;
-/// when a status color is used for *text* in light mode route it through
-/// [AppColors.statusForeground] to keep WCAG contrast.
+/// Teal marks interactive controls. Status hues always have a text label.
+/// Use statusForeground for text and statusTint for its background.
 abstract final class AppColors {
   // ── Core neutrals ──────────────────────────────────────────────────────
 
   static const Color white = Color(0xFFFFFFFF);
 
   /// Light-mode grouped background (iOS systemGroupedBackground).
-  static const Color canvas = Color(0xFFF2F2F7);
+  static const Color canvas = Color(0xFFF1F5F9);
 
   /// Light-mode content surface (iOS secondarySystemGroupedBackground).
   static const Color canvasInset = Color(0xFFFFFFFF);
 
   /// Primary label (light mode).
-  static const Color ink = Color(0xFF1C1C1E);
+  static const Color ink = Color(0xFF152A3D);
 
   /// Darkest label.
-  static const Color inkDark = Color(0xFF000000);
+  static const Color inkDark = Color(0xFF0C1925);
 
   // ── Gray scale (iOS system grays, light appearance) ────────────────────
 
   static const Color gray1 = Color(0xFFF9F9FB);
-  static const Color gray2 = Color(0xFFF2F2F7);
+  static const Color gray2 = Color(0xFFF1F5F9);
   static const Color gray3 = Color(0xFFE5E5EA);
   static const Color gray4 = Color(0xFFD1D1D6);
   static const Color gray5 = Color(0xFFAEAEB2);
-  static const Color gray6 = Color(0xFF8E8E93);
+  static const Color gray6 = Color(0xFF8194A7);
   static const Color gray7 = Color(0xFF636366);
   static const Color gray8 = Color(0xFF3A3A3C);
 
   // ── Brand / accent ─────────────────────────────────────────────────────
 
   /// Brand tint (Argo teal, deepened for 4.5:1 contrast on white).
-  static const Color teal = Color(0xFF00809A);
+  static const Color teal = Color(0xFF006F80);
 
   /// Brand tint for dark appearance (brighter for contrast on black).
-  static const Color tealBright = Color(0xFF45C4DA);
+  static const Color tealBright = Color(0xFF57DBE1);
 
   /// Deep teal for pressed states / emphasis.
   static const Color tealDark = Color(0xFF00596B);
 
   /// Very light tint wash.
-  static const Color tealLight = Color(0xFFE3F3F6);
+  static const Color tealLight = Color(0xFFD7F1F2);
 
   /// Argo orange — used sparingly (logo, secondary accent).
   static const Color orange = Color(0xFFFF6B35);
@@ -67,22 +56,22 @@ abstract final class AppColors {
   // ── Status: Health ─────────────────────────────────────────────────────
 
   /// Healthy (iOS systemGreen).
-  static const Color healthy = Color(0xFF30C05A);
+  static const Color healthy = Color(0xFF15AF80);
 
   /// Degraded (iOS systemRed).
-  static const Color degraded = Color(0xFFFF3B30);
+  static const Color degraded = Color(0xFFF05462);
 
   /// Progressing (iOS systemBlue).
-  static const Color progressing = Color(0xFF0A84FF);
+  static const Color progressing = Color(0xFF4386EB);
 
   /// Suspended (iOS systemPurple).
   static const Color suspended = Color(0xFFAF52DE);
 
   /// Missing (iOS systemOrange).
-  static const Color missing = Color(0xFFFF9500);
+  static const Color missing = Color(0xFFE99519);
 
   /// Unknown status (iOS systemGray).
-  static const Color unknown = Color(0xFF8E8E93);
+  static const Color unknown = Color(0xFF8194A7);
 
   // ── Status: Sync ───────────────────────────────────────────────────────
 
@@ -90,7 +79,7 @@ abstract final class AppColors {
   static const Color synced = healthy;
 
   /// OutOfSync (iOS systemOrange).
-  static const Color outOfSync = Color(0xFFFF9500);
+  static const Color outOfSync = Color(0xFFE99519);
 
   // ── Semantic shortcuts ─────────────────────────────────────────────────
 
@@ -105,18 +94,18 @@ abstract final class AppColors {
 
   // ── Sidebar / navigation dark surface ──────────────────────────────────
 
-  static const Color sidebarDark = Color(0xFF1C1C1E);
-  static const Color sidebarDarkAlt = Color(0xFF2C2C2E);
-  static const Color sidebarRail = Color(0xFF000000);
+  static const Color sidebarDark = Color(0xFF152A3D);
+  static const Color sidebarDarkAlt = Color(0xFF21384B);
+  static const Color sidebarRail = Color(0xFF0C1925);
 
   // ── Dark mode surfaces (iOS dark grouped palette) ──────────────────────
 
-  static const Color darkBackground = Color(0xFF000000);
-  static const Color darkCanvasInset = Color(0xFF0C0C0E);
-  static const Color darkSurface = Color(0xFF1C1C1E);
-  static const Color darkSurfaceElevated = Color(0xFF2C2C2E);
-  static const Color darkBorder = Color(0xFF38383A);
-  static const Color darkSlidingPanel = Color(0xFF2C2C2E);
+  static const Color darkBackground = Color(0xFF0C1925);
+  static const Color darkCanvasInset = Color(0xFF101D29);
+  static const Color darkSurface = Color(0xFF152A3D);
+  static const Color darkSurfaceElevated = Color(0xFF21384B);
+  static const Color darkBorder = Color(0xFF2D465A);
+  static const Color darkSlidingPanel = Color(0xFF21384B);
 
   // ── Legacy aliases (keep in sync with the rest of the codebase) ────────
 
@@ -145,9 +134,9 @@ abstract final class AppColors {
 
   // ── Header / dark-surface helpers ──────────────────────────────────────
 
-  static const Color headerDark = Color(0xFF1C1C1E);
-  static const Color headerDarkAlt = Color(0xFF2C2C2E);
-  static const Color textOnDarkMuted = Color(0xFF98989F);
+  static const Color headerDark = Color(0xFF152A3D);
+  static const Color headerDarkAlt = Color(0xFF21384B);
+  static const Color textOnDarkMuted = Color(0xFFA0B4C8);
   static const Color textOnDarkGreen = Color(0xFFDCFCE7);
 
   // ── YAML syntax highlighting ───────────────────────────────────────────
@@ -251,11 +240,13 @@ abstract final class AppColors {
   /// white; in dark mode the vivid hue is used as-is.
   static Color statusForeground(ThemeData theme, Color color) {
     if (theme.brightness == Brightness.dark) {
-      return color;
+      return Color.lerp(color, Colors.white, 0.18)!;
     }
     final hsl = HSLColor.fromColor(color);
     return hsl
-        .withLightness((hsl.lightness * 0.78).clamp(0.0, 1.0))
+        .withLightness(
+          (hsl.lightness * 0.7).clamp(0.0, color == outOfSync ? 0.29 : 0.4),
+        )
         .withSaturation((hsl.saturation * 0.95).clamp(0.0, 1.0))
         .toColor();
   }

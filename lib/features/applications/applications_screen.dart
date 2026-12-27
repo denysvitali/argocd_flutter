@@ -1,13 +1,15 @@
-import 'dart:async';
-
+import 'package:argocd_flutter/core/api/operation.dart';
 import 'package:argocd_flutter/core/models/argo_application.dart';
 import 'package:argocd_flutter/core/services/app_controller.dart';
 import 'package:argocd_flutter/ui/app_colors.dart';
 import 'package:argocd_flutter/ui/design_tokens.dart';
 import 'package:argocd_flutter/ui/error_retry_widget.dart';
 import 'package:argocd_flutter/ui/last_updated_text.dart';
+import 'package:argocd_flutter/ui/search_field.dart';
 import 'package:argocd_flutter/ui/shared_widgets.dart';
 import 'package:flutter/material.dart';
+
+import '../explore/tool_screen.dart';
 
 enum ApplicationSortField { name, health, lastSynced, project }
 
@@ -24,18 +26,24 @@ class ApplicationsScreen extends StatefulWidget {
   final ValueChanged<String> onOpenApplication;
 
   @override
-  State<ApplicationsScreen> createState() => _ApplicationsScreenState();
+  State<ApplicationsScreen> createState() => ApplicationsScreenState();
 }
 
-class _ApplicationsScreenState extends State<ApplicationsScreen> {
+class ApplicationsScreenState extends State<ApplicationsScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final _scroll = ScrollController();
+  void showFilter(ApplicationFilterChip filter) {
+    _clearAllControls();
+    setState(() => _activeFilter = filter);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
   String _query = '';
   bool _isGridView = false;
   ApplicationSortField _sortField = ApplicationSortField.health;
   ApplicationFilterChip _activeFilter = ApplicationFilterChip.all;
   String? _projectFilter;
   String? _clusterFilter;
-  Timer? _debounce;
 
   bool get _hasActiveControls =>
       _query.trim().isNotEmpty ||
@@ -45,20 +53,10 @@ class _ApplicationsScreenState extends State<ApplicationsScreen> {
 
   @override
   void dispose() {
+    _scroll.dispose();
     _searchController.dispose();
-    _debounce?.cancel();
-    super.dispose();
-  }
 
-  void _onSearchChanged(String value) {
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 300), () {
-      if (mounted) {
-        setState(() {
-          _query = value;
-        });
-      }
-    });
+    super.dispose();
   }
 
   List<ArgoApplication> _applyFilter(List<ArgoApplication> applications) {
@@ -130,7 +128,6 @@ class _ApplicationsScreenState extends State<ApplicationsScreen> {
   }
 
   void _clearAllControls() {
-    _debounce?.cancel();
     _searchController.clear();
     setState(() {
       _query = '';
@@ -150,7 +147,18 @@ class _ApplicationsScreenState extends State<ApplicationsScreen> {
             return true;
           }
 
-          return application.name.toLowerCase().contains(normalizedQuery) ||
+          return application.qualifiedName.toLowerCase().contains(
+                normalizedQuery,
+              ) ||
+              application.sources.any(
+                (source) => [
+                  source.repo,
+                  source.path,
+                  source.chart,
+                  source.ref,
+                  source.revision,
+                ].any((v) => v.toLowerCase().contains(normalizedQuery)),
+              ) ||
               application.project.toLowerCase().contains(normalizedQuery) ||
               application.namespace.toLowerCase().contains(normalizedQuery) ||
               application.cluster.toLowerCase().contains(normalizedQuery) ||
@@ -215,8 +223,9 @@ class _ApplicationsScreenState extends State<ApplicationsScreen> {
 
     return Scaffold(
       body: RefreshIndicator(
-        onRefresh: () => widget.controller.refreshApplications(),
+        onRefresh: () => widget.controller.refreshFromUi(),
         child: ListView(
+          controller: _scroll,
           padding: EdgeInsets.only(
             top: kPagePadding.top,
             bottom: kPagePadding.bottom,
@@ -232,6 +241,15 @@ class _ApplicationsScreenState extends State<ApplicationsScreen> {
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
+                    IconButton(
+                      tooltip: Op.createApp.title,
+                      icon: const Icon(Icons.add_circle_outline_rounded),
+                      onPressed: () => openTool(
+                        context,
+                        widget.controller,
+                        const ApiCall(Op.createApp),
+                      ),
+                    ),
                     IconButton(
                       tooltip: _isGridView ? 'List view' : 'Grid view',
                       onPressed: () {
@@ -249,22 +267,15 @@ class _ApplicationsScreenState extends State<ApplicationsScreen> {
                       tooltip: 'Refresh',
                       onPressed: widget.controller.busy
                           ? null
-                          : () => widget.controller.refreshApplications(),
+                          : () => widget.controller.refreshFromUi(),
                       icon: const Icon(Icons.refresh),
                     ),
                   ],
                 ),
-                bottom: _SearchField(
+                bottom: AppSearchField(
                   controller: _searchController,
-                  onChanged: _onSearchChanged,
-                  onClear: () {
-                    _debounce?.cancel();
-                    _searchController.clear();
-                    setState(() {
-                      _query = '';
-                    });
-                  },
-                  showClear: _query.isNotEmpty,
+                  hint: 'Search apps, repos, namespaces',
+                  onChanged: (value) => setState(() => _query = value),
                 ),
               ),
             ),
@@ -331,10 +342,10 @@ class _ApplicationsScreenState extends State<ApplicationsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  if (widget.controller.errorMessage != null)
+                  if (widget.controller.applicationError != null)
                     ErrorRetryWidget(
-                      message: widget.controller.errorMessage!,
-                      onRetry: () => widget.controller.refreshApplications(),
+                      message: widget.controller.applicationError!,
+                      onRetry: () => widget.controller.refreshFromUi(),
                     ),
                   if (widget.controller.loadingApplications &&
                       !widget.controller.hasLoadedApplications)
@@ -356,8 +367,9 @@ class _ApplicationsScreenState extends State<ApplicationsScreen> {
                         padding: const EdgeInsets.only(bottom: 10),
                         child: _ApplicationCard(
                           application: application,
-                          onTap: () =>
-                              widget.onOpenApplication(application.name),
+                          onTap: () => widget.onOpenApplication(
+                            application.qualifiedName,
+                          ),
                         ),
                       ),
                 ],
@@ -384,54 +396,6 @@ class _ApplicationsScreenState extends State<ApplicationsScreen> {
 // ---------------------------------------------------------------------------
 // Search + filters
 // ---------------------------------------------------------------------------
-
-class _SearchField extends StatelessWidget {
-  const _SearchField({
-    required this.controller,
-    required this.onChanged,
-    required this.onClear,
-    required this.showClear,
-  });
-
-  final TextEditingController controller;
-  final ValueChanged<String> onChanged;
-  final VoidCallback onClear;
-  final bool showClear;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = theme.colorScheme.onSurfaceVariant;
-
-    return SizedBox(
-      height: 40,
-      child: TextField(
-        controller: controller,
-        onChanged: onChanged,
-        textAlignVertical: TextAlignVertical.center,
-        textInputAction: TextInputAction.search,
-        style: theme.textTheme.bodyLarge,
-        decoration: InputDecoration(
-          hintText: 'Search',
-          prefixIcon: Icon(Icons.search_rounded, size: 20, color: muted),
-          prefixIconConstraints: const BoxConstraints(
-            minWidth: 36,
-            minHeight: 40,
-          ),
-          suffixIcon: showClear
-              ? IconButton(
-                  tooltip: 'Clear',
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  color: muted,
-                  onPressed: onClear,
-                )
-              : null,
-          contentPadding: const EdgeInsets.symmetric(vertical: 10),
-        ),
-      ),
-    );
-  }
-}
 
 class _FilterBar extends StatelessWidget {
   const _FilterBar({
@@ -497,7 +461,10 @@ class _FilterBar extends StatelessWidget {
             margin: const EdgeInsets.symmetric(horizontal: 10),
             color: theme.colorScheme.outlineVariant,
           ),
-          for (final (index, (chip, label)) in _statusFilters.indexed) ...[
+          for (final (index, (chip, label)) in [
+            ..._statusFilters.where((item) => item.$1 == activeFilter),
+            ..._statusFilters.where((item) => item.$1 != activeFilter),
+          ].indexed) ...[
             if (index > 0) const SizedBox(width: 8),
             FilterChip(
               label: Text('$label ${counts[chip] ?? 0}'),
@@ -737,7 +704,7 @@ class _ApplicationCard extends StatelessWidget {
                       children: <Widget>[
                         Expanded(
                           child: Text(
-                            application.name,
+                            application.displayName,
                             style: theme.textTheme.titleMedium,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -892,7 +859,7 @@ class _ApplicationGrid extends StatelessWidget {
             final application = applications[index];
             return _ApplicationGridCard(
               application: application,
-              onTap: () => onOpenApplication(application.name),
+              onTap: () => onOpenApplication(application.qualifiedName),
             );
           },
         );
@@ -929,7 +896,7 @@ class _ApplicationGridCard extends StatelessWidget {
                 children: <Widget>[
                   Expanded(
                     child: Text(
-                      application.name,
+                      application.displayName,
                       style: theme.textTheme.titleMedium,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,

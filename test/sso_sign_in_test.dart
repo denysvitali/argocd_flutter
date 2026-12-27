@@ -16,6 +16,9 @@ class _SsoController extends AppController {
         certificateProvider: const CertificateProvider(),
       );
 
+  @override
+  bool get supportsSso => true;
+
   String? submittedServer;
   final completion = Completer<void>();
 

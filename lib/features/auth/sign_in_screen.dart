@@ -114,7 +114,9 @@ class _SignInScreenState extends State<SignInScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Use your Argo CD account or single sign-on.',
+                    widget.controller.supportsSso
+                        ? 'Use your Argo CD account or single sign-on.'
+                        : 'Connect to your Argo CD server.',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: scheme.onSurfaceVariant,
@@ -240,7 +242,7 @@ class _SignInScreenState extends State<SignInScreen> {
                           )
                         : const SizedBox(width: double.infinity),
                   ),
-                  if (certificateStatus != null)
+                  if (certificateStatus != null && certificateStatus.supported)
                     _Footnote(message: certificateStatus.message),
                   const SizedBox(height: 24),
                   _SignInButton(
@@ -249,10 +251,11 @@ class _SignInScreenState extends State<SignInScreen> {
                     onPressed: _submit,
                   ),
                   const SizedBox(height: 10),
-                  OutlinedButton(
-                    onPressed: secondaryDisabled ? null : _submitSso,
-                    child: const Text('Sign in with SSO'),
-                  ),
+                  if (widget.controller.supportsSso)
+                    OutlinedButton(
+                      onPressed: secondaryDisabled ? null : _submitSso,
+                      child: const Text('Sign in with SSO'),
+                    ),
                   const SizedBox(height: 12),
                   Center(
                     child: TextButton(

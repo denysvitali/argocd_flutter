@@ -16,6 +16,8 @@ class ArgoApplication {
     required this.lastSyncedAt,
     required this.resources,
     required this.history,
+    this.applicationNamespace = '',
+    this.sources = const [],
     this.healthMessage,
     this.reconciledAt,
     this.conditions = const <ArgoCondition>[],
@@ -25,7 +27,13 @@ class ArgoApplication {
     final metadata = parseMap(json['metadata']);
     final spec = parseMap(json['spec']);
     final destination = parseMap(spec['destination']);
-    final source = _sourceMap(spec);
+    final sources = [
+      if (parseMap(spec['source']).isNotEmpty)
+        ArgoSource.fromJson(parseMap(spec['source'])),
+      for (final dynamic item in parseList(spec['sources']))
+        ArgoSource.fromJson(parseMap(item)),
+    ];
+    final source = sources.firstOrNull ?? ArgoSource.fromJson({});
     final status = parseMap(json['status']);
     final sync = parseMap(status['sync']);
     final health = parseMap(status['health']);
@@ -34,17 +42,21 @@ class ArgoApplication {
         .map((dynamic item) => ArgoHistoryEntry.fromJson(parseMap(item)))
         .toList(growable: false);
 
+    final ns = parseString(metadata['namespace']);
+    final name = parseString(metadata['name'], fallback: 'Unknown');
     return ArgoApplication(
-      name: parseString(metadata['name'], fallback: 'Unknown'),
+      name: name,
+      applicationNamespace: ns,
       project: parseString(spec['project'], fallback: 'default'),
       namespace: parseString(destination['namespace'], fallback: 'default'),
       cluster: parseString(
         destination['server'],
         fallback: parseString(destination['name'], fallback: 'in-cluster'),
       ),
-      repoUrl: parseString(source['repoURL'], fallback: 'Unknown'),
-      path: parseString(source['path'], fallback: '/'),
-      targetRevision: parseString(source['targetRevision'], fallback: 'HEAD'),
+      sources: sources,
+      repoUrl: source.repo,
+      path: source.path,
+      targetRevision: source.revision,
       syncStatus: parseString(sync['status'], fallback: 'Unknown'),
       healthStatus: parseString(health['status'], fallback: 'Unknown'),
       operationPhase: parseString(
@@ -74,9 +86,18 @@ class ArgoApplication {
   }
 
   final String name;
+
+  /// Namespace containing the Application CR, independent of its destination.
+  final String applicationNamespace;
+  String get qualifiedName =>
+      applicationNamespace.isEmpty ? name : '$applicationNamespace/$name';
+  String get displayName =>
+      applicationNamespace == 'argocd' ? name : qualifiedName;
+
   final String project;
   final String namespace;
   final String cluster;
+  final List<ArgoSource> sources;
   final String repoUrl;
   final String path;
   final String targetRevision;
@@ -97,7 +118,7 @@ class ArgoApplication {
   /// `status.conditions`: ComparisonError, SyncError, OrphanedResourceWarning…
   final List<ArgoCondition> conditions;
 
-  bool get isOutOfSync => syncStatus.toLowerCase() != 'synced';
+  bool get isOutOfSync => syncStatus.toLowerCase() == 'outofsync';
   bool get isHealthy => healthStatus.toLowerCase() == 'healthy';
   bool get hasOperationError {
     final phase = operationPhase.toLowerCase();
@@ -172,6 +193,21 @@ class ArgoResource {
   /// False when ArgoCD has no health check for this kind.
   final bool hasHealth;
 
+  String get applicationKey =>
+      namespace.isEmpty || namespace == '-' ? name : '$namespace/$name';
+
+  ArgoApplication? childApplication(List<ArgoApplication> applications) {
+    if (!isApplication) return null;
+    ArgoApplication? unqualified;
+    for (final app in applications) {
+      if (app.qualifiedName == applicationKey) return app;
+      if (app.applicationNamespace.isEmpty && app.name == name) {
+        unqualified = app;
+      }
+    }
+    return unqualified;
+  }
+
   bool get isApplication =>
       kind == 'Application' && (group.isEmpty || group == 'argoproj.io');
 }
@@ -196,18 +232,20 @@ class ArgoHistoryEntry {
   final String deployedAt;
 }
 
-Map<String, dynamic> _sourceMap(Map<String, dynamic> spec) {
-  final source = parseMap(spec['source']);
-  if (source.isNotEmpty) {
-    return source;
-  }
-
-  final sources = parseList(spec['sources']);
-  if (sources.isNotEmpty) {
-    return parseMap(sources.first);
-  }
-
-  return const <String, dynamic>{};
+class ArgoSource {
+  const ArgoSource(this.repo, this.path, this.revision, this.chart, this.ref);
+  factory ArgoSource.fromJson(Map<String, dynamic> source) => ArgoSource(
+    parseString(source['repoURL'], fallback: 'Unknown'),
+    parseString(source['path'], fallback: '/'),
+    parseString(source['targetRevision'], fallback: 'HEAD'),
+    parseString(source['chart']),
+    parseString(source['ref']),
+  );
+  final String repo;
+  final String path;
+  final String revision;
+  final String chart;
+  final String ref;
 }
 
 String? _nonEmpty(String value) => value.isEmpty ? null : value;

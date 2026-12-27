@@ -9,6 +9,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import '../explore/tool_actions.dart';
+import '../explore/tool_screen.dart';
+
 export 'package:argocd_flutter/ui/shared_widgets.dart'
     show
         YamlToken,
@@ -104,7 +107,7 @@ class _ManifestViewerScreenState extends State<ManifestViewerScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final compactActions = MediaQuery.sizeOf(context).width < 420;
+    final compactActions = MediaQuery.sizeOf(context).width < 500;
 
     return Scaffold(
       appBar: AppBar(
@@ -135,6 +138,27 @@ class _ManifestViewerScreenState extends State<ManifestViewerScreen> {
           ],
         ),
         actions: <Widget>[
+          IconButton(
+            tooltip: 'Resource tools',
+            icon: const Icon(Icons.bolt_outlined),
+            onPressed: () async {
+              final target = '${widget.kind} / ${widget.resourceName}';
+              final call = await chooseTool(
+                context,
+                target,
+                resourceTools(widget.applicationName, {
+                  'kind': widget.kind,
+                  'resourceName': widget.resourceName,
+                  'group': widget.group,
+                  'version': widget.version,
+                  'namespace': widget.namespace == '-' ? '' : widget.namespace,
+                }),
+              );
+              if (call == null || !context.mounted) return;
+              await openTool(context, widget.controller, call, target: target);
+              if (mounted && call.op.mutation) _refreshManifest();
+            },
+          ),
           IconButton(
             tooltip: 'Search',
             onPressed: _toggleSearch,

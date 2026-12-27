@@ -135,7 +135,8 @@ void main() {
     expect(find.text('Sync'), findsWidgets);
     expect(find.text('Refresh'), findsOneWidget);
     expect(find.text('Diff'), findsOneWidget);
-    expect(find.text('Delete'), findsOneWidget);
+    expect(find.text('More'), findsOneWidget);
+    expect(find.text('Delete application'), findsNothing);
   });
 
   testWidgets('confirmation dialog appears for delete', (
@@ -149,8 +150,10 @@ void main() {
     await tester.pumpWidget(buildApp());
     await tester.pumpAndSettle();
 
-    // Tap the delete toolbar button by its icon
-    await tester.tap(find.byIcon(Icons.delete_outline));
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Delete application'));
+    await tester.tap(find.text('Delete application'));
     await tester.pumpAndSettle();
 
     // Dialog should appear
@@ -160,7 +163,6 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Cancel'), findsOneWidget);
-    // 'Delete' text appears in both toolbar button and dialog button
     expect(find.text('Delete'), findsWidgets);
 
     // Dismiss the dialog

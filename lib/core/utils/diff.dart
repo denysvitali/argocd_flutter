@@ -2,6 +2,7 @@
 ///
 /// Produces minimal edit scripts (like `git diff`) so that insertions and
 /// deletions are properly grouped rather than compared positionally.
+library;
 
 /// The kind of change a diff line represents.
 enum DiffLineKind { unchanged, added, removed }
