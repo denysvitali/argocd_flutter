@@ -58,6 +58,19 @@ class GraphNode {
 
   Rect get rect => position & Size(kGraphNodeWidth, height);
 
+  // Pods start immediately below the header. Keep the full card height for
+  // layout even when only a slice of a large rollout is on screen.
+  (int, int) _podRange(Rect bounds) {
+    if (pods.isEmpty) {
+      return (0, 0);
+    }
+    final top = position.dy + kGraphHeaderHeight;
+    return (
+      ((bounds.top - top) / kGraphPodRowHeight).floor().clamp(0, pods.length),
+      ((bounds.bottom - top) / kGraphPodRowHeight).ceil().clamp(0, pods.length),
+    );
+  }
+
   /// Where edges attach: vertical middle of the header.
   double get anchorY => position.dy + kGraphHeaderHeight / 2;
 }
@@ -92,25 +105,29 @@ GraphLayout layoutResourceGraph({
       type: GraphNodeType.resource,
       mapNode: mapNode,
     );
-    final kids = <GraphNode>[
-      for (final child in mapNode.children) fromMapNode(child),
-    ];
     final older = mapNode.olderReplicaSets;
+    final expanded = expandedStacks.contains(node.id);
+    node.childCount =
+        mapNode.children.length +
+        (older.isEmpty ? 0 : 1) +
+        (expanded ? older.length : 0);
+    if (collapsed.contains(node.id)) {
+      return node;
+    }
+
+    node.children.addAll(mapNode.children.map(fromMapNode));
     if (older.isNotEmpty) {
-      if (expandedStacks.contains(node.id)) {
-        kids.addAll(older.map(fromMapNode));
-      }
-      kids.add(
+      // Keep the toggle in place when the history expands below it.
+      node.children.add(
         GraphNode._(
           id: '${node.id}#stack',
           type: GraphNodeType.stack,
           stackCount: older.length,
         ),
       );
-    }
-    node.childCount = kids.length;
-    if (!collapsed.contains(node.id)) {
-      node.children.addAll(kids);
+      if (expanded) {
+        node.children.addAll(older.map(fromMapNode));
+      }
     }
     return node;
   }
@@ -120,13 +137,11 @@ GraphLayout layoutResourceGraph({
     type: GraphNodeType.application,
     application: application,
   );
-  final roots = <GraphNode>[
-    for (final section in sections)
-      for (final mapNode in section.roots) fromMapNode(mapNode),
-  ];
-  root.childCount = roots.length;
-  if (!collapsed.contains(root.id)) {
-    root.children.addAll(roots);
+  for (final section in sections) {
+    root.childCount += section.roots.length;
+    if (!collapsed.contains(root.id)) {
+      root.children.addAll(section.roots.map(fromMapNode));
+    }
   }
 
   var maxRight = 0.0;
@@ -219,6 +234,7 @@ class _ResourceGraphViewState extends State<ResourceGraphView> {
   static const double _maxScale = 2;
 
   final TransformationController _transform = TransformationController();
+  final _zoomPercent = ValueNotifier<int>(100);
   final Set<String> _collapsed = <String>{};
   final Set<String> _expandedStacks = <String>{};
   Size _viewport = Size.zero;
@@ -226,18 +242,15 @@ class _ResourceGraphViewState extends State<ResourceGraphView> {
   @override
   void initState() {
     super.initState();
-    _transform.addListener(_onTransform);
+    _transform.addListener(() => _zoomPercent.value = (_scale * 100).round());
   }
 
   @override
   void dispose() {
-    _transform
-      ..removeListener(_onTransform)
-      ..dispose();
+    _transform.dispose();
+    _zoomPercent.dispose();
     super.dispose();
   }
-
-  void _onTransform() => setState(() {});
 
   double get _scale => _transform.value.entry(0, 0);
 
@@ -253,7 +266,7 @@ class _ResourceGraphViewState extends State<ResourceGraphView> {
     const twoColumns =
         kGraphPadding * 2 + kGraphNodeWidth * 2 + kGraphColumnGap + 20;
     final scale = (_viewport.width / twoColumns).clamp(0.5, 1.0);
-    _transform.value = Matrix4.diagonal3Values(scale, scale, 1);
+    _transform.value = Matrix4.diagonal3Values(scale, scale, scale);
   }
 
   void _zoom(double factor) {
@@ -261,7 +274,7 @@ class _ResourceGraphViewState extends State<ResourceGraphView> {
     final f = target / _scale;
     final center = Offset(_viewport.width / 2, _viewport.height / 2);
     _transform.value = Matrix4.translationValues(center.dx, center.dy, 0)
-      ..multiply(Matrix4.diagonal3Values(f, f, 1))
+      ..multiply(Matrix4.diagonal3Values(f, f, f))
       ..multiply(Matrix4.translationValues(-center.dx, -center.dy, 0))
       ..multiply(_transform.value);
   }
@@ -275,7 +288,7 @@ class _ResourceGraphViewState extends State<ResourceGraphView> {
         .clamp(_minScale, 1.0);
     final dx = (_viewport.width - content.width * scale) / 2;
     _transform.value = Matrix4.translationValues(math.max(0, dx), 0, 0)
-      ..multiply(Matrix4.diagonal3Values(scale, scale, 1));
+      ..multiply(Matrix4.diagonal3Values(scale, scale, scale));
   }
 
   void _toggle(Set<String> set, String id) {
@@ -300,57 +313,20 @@ class _ResourceGraphViewState extends State<ResourceGraphView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         _viewport = constraints.biggest;
-        if (!_placed) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) {
-              _placeInitially();
-            }
-          });
-        }
+        _placeInitially();
         return Stack(
           children: <Widget>[
             Positioned.fill(
               child: ColoredBox(
                 color: theme.colorScheme.surface,
-                child: InteractiveViewer(
+                child: InteractiveViewer.builder(
                   transformationController: _transform,
-                  constrained: false,
                   minScale: _minScale,
                   maxScale: _maxScale,
                   boundaryMargin: const EdgeInsets.all(400),
-                  child: SizedBox.fromSize(
-                    size: layout.size,
-                    child: Stack(
-                      children: <Widget>[
-                        Positioned.fill(
-                          child: CustomPaint(
-                            painter: _EdgePainter(
-                              nodes: layout.nodes,
-                              color: theme.colorScheme.outline.withValues(
-                                alpha: 0.55,
-                              ),
-                            ),
-                          ),
-                        ),
-                        for (final node in layout.nodes) ...<Widget>[
-                          Positioned.fromRect(
-                            rect: node.rect,
-                            child: _buildCard(node),
-                          ),
-                          if (node.childCount > 0 &&
-                              node.type != GraphNodeType.stack)
-                            Positioned(
-                              left: node.rect.right - 1,
-                              top: node.anchorY - 9,
-                              child: _CollapseHandle(
-                                collapsed: _collapsed.contains(node.id),
-                                count: node.childCount,
-                                onTap: () => _toggle(_collapsed, node.id),
-                              ),
-                            ),
-                        ],
-                      ],
-                    ),
+                  builder: _sceneBuilder(
+                    layout,
+                    theme.colorScheme.outline.withValues(alpha: 0.55),
                   ),
                 ),
               ),
@@ -359,7 +335,7 @@ class _ResourceGraphViewState extends State<ResourceGraphView> {
               right: 12,
               bottom: 16,
               child: _ZoomControls(
-                scale: _scale,
+                zoomPercent: _zoomPercent,
                 onZoomIn: () => _zoom(1.25),
                 onZoomOut: () => _zoom(0.8),
                 onFit: () => _fit(layout.size),
@@ -371,7 +347,85 @@ class _ResourceGraphViewState extends State<ResourceGraphView> {
     );
   }
 
-  Widget _buildCard(GraphNode node) {
+  // Keep the scene for this layout while gestures stay inside the buffer.
+  // A refresh or a collapse creates a new builder, invalidating both caches.
+  InteractiveViewerWidgetBuilder _sceneBuilder(
+    GraphLayout layout,
+    Color edgeColor,
+  ) {
+    var bounds = Rect.zero;
+    Widget? scene;
+    var cards = <(GraphNode, int, int), Widget>{};
+    return (context, quad) {
+      final viewport = Rect.fromLTRB(
+        quad.point0.x,
+        quad.point0.y,
+        quad.point2.x,
+        quad.point2.y,
+      );
+      if (scene != null &&
+          bounds.contains(viewport.topLeft) &&
+          bounds.contains(viewport.bottomRight)) {
+        return scene!;
+      }
+
+      bounds = viewport.inflate(2 * (kGraphHeaderHeight + kGraphRowGap));
+      final previous = cards;
+      cards = <(GraphNode, int, int), Widget>{};
+      final children = <Widget>[
+        Positioned.fill(
+          child: CustomPaint(
+            painter: _EdgePainter(
+              nodes: layout.nodes,
+              color: edgeColor,
+              bounds: bounds,
+            ),
+          ),
+        ),
+      ];
+      for (final node in layout.nodes) {
+        final rect = node.rect;
+        // Include the collapse handle extending beyond the card.
+        if (rect.right + kGraphColumnGap < bounds.left ||
+            rect.left > bounds.right ||
+            rect.bottom < bounds.top ||
+            rect.top > bounds.bottom) {
+          continue;
+        }
+        final (first, end) = node._podRange(bounds);
+        final key = (node, first, end);
+        final card = previous[key] ?? _buildCard(node, first, end);
+        cards[key] = card;
+        children.add(
+          Positioned.fromRect(
+            key: ValueKey((node.id, rect.topLeft)),
+            rect: rect,
+            child: card,
+          ),
+        );
+        if (node.childCount > 0) {
+          children.add(
+            Positioned(
+              key: ValueKey((node.id, rect.topRight)),
+              left: rect.right - 1,
+              top: node.anchorY - 9,
+              child: _CollapseHandle(
+                collapsed: _collapsed.contains(node.id),
+                count: node.childCount,
+                onTap: () => _toggle(_collapsed, node.id),
+              ),
+            ),
+          );
+        }
+      }
+      return scene = SizedBox.fromSize(
+        size: layout.size,
+        child: RepaintBoundary(child: Stack(children: children)),
+      );
+    };
+  }
+
+  Widget _buildCard(GraphNode node, int firstPod, int endPod) {
     switch (node.type) {
       case GraphNodeType.application:
         return _AppCard(
@@ -388,6 +442,8 @@ class _ResourceGraphViewState extends State<ResourceGraphView> {
       case GraphNodeType.resource:
         return _ResourceCard(
           mapNode: node.mapNode!,
+          firstPod: firstPod,
+          endPod: endPod,
           onTap: () => widget.onOpenResource(node.resource!),
           onOpenPod: widget.onOpenPod,
         );
@@ -396,10 +452,15 @@ class _ResourceGraphViewState extends State<ResourceGraphView> {
 }
 
 class _EdgePainter extends CustomPainter {
-  _EdgePainter({required this.nodes, required this.color});
+  _EdgePainter({
+    required this.nodes,
+    required this.color,
+    required this.bounds,
+  });
 
   final List<GraphNode> nodes;
   final Color color;
+  final Rect bounds;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -407,36 +468,55 @@ class _EdgePainter extends CustomPainter {
       ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1;
+    final path = Path();
+    const r = 6.0;
     for (final parent in nodes) {
-      if (parent.children.isEmpty) {
+      final children = parent.children;
+      if (children.isEmpty) {
         continue;
       }
-      final start = Offset(parent.rect.right + 18, parent.anchorY);
-      canvas.drawLine(Offset(parent.rect.right, parent.anchorY), start, paint);
-      final elbowX = parent.rect.right + kGraphColumnGap / 2;
-      for (final child in parent.children) {
-        final end = Offset(child.rect.left, child.anchorY);
-        const r = 6.0;
-        final path = Path()..moveTo(start.dx, start.dy);
-        if ((end.dy - start.dy).abs() < r * 2) {
-          path.lineTo(end.dx, end.dy);
-        } else {
-          final dir = end.dy > start.dy ? 1.0 : -1.0;
-          path
-            ..lineTo(elbowX - r, start.dy)
-            ..quadraticBezierTo(elbowX, start.dy, elbowX, start.dy + r * dir)
-            ..lineTo(elbowX, end.dy - r * dir)
-            ..quadraticBezierTo(elbowX, end.dy, elbowX + r, end.dy)
-            ..lineTo(end.dx, end.dy);
+      final left = parent.rect.right;
+      final right = left + kGraphColumnGap;
+      final top = children.first.anchorY;
+      final bottom = children.last.anchorY;
+      if (left > bounds.right ||
+          right < bounds.left ||
+          top > bounds.bottom ||
+          bottom < bounds.top) {
+        continue;
+      }
+
+      // Draw the shared vertical line once, even for hundreds of siblings.
+      final mid = left + kGraphColumnGap / 2;
+      path
+        ..moveTo(left, parent.anchorY)
+        ..lineTo(mid, parent.anchorY);
+      if (children.length > 1) {
+        path
+          ..moveTo(mid, math.max(top + r, bounds.top))
+          ..lineTo(mid, math.min(bottom - r, bounds.bottom));
+      }
+      for (final child in children) {
+        final y = child.anchorY;
+        if (y < bounds.top - r || y > bounds.bottom + r) {
+          continue;
         }
-        canvas.drawPath(path, paint);
+        if (children.length > 1 && (y == top || y == bottom)) {
+          path
+            ..moveTo(mid, y == top ? y + r : y - r)
+            ..quadraticBezierTo(mid, y, mid + r, y);
+        } else {
+          path.moveTo(mid, y);
+        }
+        path.lineTo(right, y);
       }
     }
+    canvas.drawPath(path, paint);
   }
 
   @override
   bool shouldRepaint(_EdgePainter old) =>
-      old.nodes != nodes || old.color != color;
+      old.nodes != nodes || old.color != color || old.bounds != bounds;
 }
 
 /// Shared card chrome: glyph column with short kind label, then content.
@@ -507,11 +587,15 @@ class _CardShell extends StatelessWidget {
 class _ResourceCard extends StatelessWidget {
   const _ResourceCard({
     required this.mapNode,
+    required this.firstPod,
+    required this.endPod,
     required this.onTap,
     required this.onOpenPod,
   });
 
   final MapNode mapNode;
+  final int firstPod;
+  final int endPod;
   final VoidCallback onTap;
   final ValueChanged<ArgoResourceNode> onOpenPod;
 
@@ -525,6 +609,7 @@ class _ResourceCard extends StatelessWidget {
     );
     final age = shortAge(node.createdAt);
     final hasHealth = node.healthStatus != 'Unknown';
+    final pods = mapNode.pods;
 
     return _CardShell(
       icon: iconForResourceKind(node.kind),
@@ -578,13 +663,14 @@ class _ResourceCard extends StatelessWidget {
               ],
             ),
           ),
-          if (mapNode.pods.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 8),
-            for (final pod in mapNode.pods)
+          if (pods.isNotEmpty) ...<Widget>[
+            SizedBox(height: 8 + firstPod * kGraphPodRowHeight),
+            for (var i = firstPod; i < endPod; i++)
               _PodLine(
-                pod: pod,
+                key: ValueKey(i),
+                pod: pods[i],
                 ownerName: node.name,
-                onTap: () => onOpenPod(pod),
+                onTap: () => onOpenPod(pods[i]),
               ),
           ],
         ],
@@ -595,6 +681,7 @@ class _ResourceCard extends StatelessWidget {
 
 class _PodLine extends StatelessWidget {
   const _PodLine({
+    super.key,
     required this.pod,
     required this.ownerName,
     required this.onTap,
@@ -927,13 +1014,13 @@ class _CollapseHandle extends StatelessWidget {
 
 class _ZoomControls extends StatelessWidget {
   const _ZoomControls({
-    required this.scale,
+    required this.zoomPercent,
     required this.onZoomIn,
     required this.onZoomOut,
     required this.onFit,
   });
 
-  final double scale;
+  final ValueNotifier<int> zoomPercent;
   final VoidCallback onZoomIn;
   final VoidCallback onZoomOut;
   final VoidCallback onFit;
@@ -962,12 +1049,15 @@ class _ZoomControls extends StatelessWidget {
           ),
           SizedBox(
             width: 44,
-            child: Text(
-              '${(scale * 100).round()}%',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.labelMedium?.copyWith(
-                fontFeatures: AppFonts.tabularFigures,
-                color: scheme.onSurfaceVariant,
+            child: ValueListenableBuilder(
+              valueListenable: zoomPercent,
+              builder: (context, percent, _) => Text(
+                '$percent%',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  fontFeatures: AppFonts.tabularFigures,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ),
           ),

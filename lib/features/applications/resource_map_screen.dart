@@ -205,10 +205,15 @@ List<MapSection> buildResourceMap(
       final byRev = _revisionOf(b.node).compareTo(_revisionOf(a.node));
       return byRev != 0 ? byRev : b.node.createdAt.compareTo(a.node.createdAt);
     });
-    final active = replicaSets
-        .where((rs) => rs.pods.isNotEmpty || rs.children.isNotEmpty)
-        .toList();
-    final older = replicaSets.where((rs) => !active.contains(rs)).toList();
+    final active = <MapNode>[];
+    final older = <MapNode>[];
+    for (final rs in replicaSets) {
+      if (rs.pods.isNotEmpty || rs.children.isNotEmpty) {
+        active.add(rs);
+      } else {
+        older.add(rs);
+      }
+    }
     if (active.isEmpty && older.isNotEmpty) {
       active.add(older.removeAt(0));
     }
@@ -269,6 +274,7 @@ class ResourceMapScreen extends StatefulWidget {
 class _ResourceMapScreenState extends State<ResourceMapScreen>
     with WidgetsBindingObserver {
   List<ArgoResourceNode>? _nodes;
+  List<MapSection> _sections = const <MapSection>[];
   ArgoApplication? _application;
   Object? _error;
   bool _loading = true;
@@ -327,9 +333,13 @@ class _ResourceMapScreenState extends State<ResourceMapScreen>
       if (!mounted) {
         return;
       }
+      final nodes = results[0] as List<ArgoResourceNode>;
+      final application = results[1] as ArgoApplication;
+      final sections = buildResourceMap(nodes, managed: application.resources);
       setState(() {
-        _nodes = results[0] as List<ArgoResourceNode>;
-        _application = results[1] as ArgoApplication;
+        _nodes = nodes;
+        _application = application;
+        _sections = sections;
         _error = null;
         _loading = false;
       });
@@ -386,7 +396,7 @@ class _ResourceMapScreenState extends State<ResourceMapScreen>
     );
   }
 
-  Widget _buildGraph(ThemeData theme, List<ArgoResourceNode> nodes) {
+  Widget _buildGraph(ThemeData theme) {
     final app = _application;
     final message = app?.healthMessage ?? '';
     return Column(
@@ -433,10 +443,7 @@ class _ResourceMapScreenState extends State<ResourceMapScreen>
           child: ResourceGraphView(
             applicationName: widget.applicationName,
             application: app,
-            sections: buildResourceMap(
-              nodes,
-              managed: app?.resources ?? const <ArgoResource>[],
-            ),
+            sections: _sections,
             onOpenResource: _openResource,
             onOpenPod: _openPod,
           ),
@@ -471,63 +478,71 @@ class _ResourceMapScreenState extends State<ResourceMapScreen>
     }
 
     if (_graph && nodes.isNotEmpty) {
-      return _buildGraph(theme, nodes);
+      return _buildGraph(theme);
     }
 
-    final sections = buildResourceMap(
-      nodes,
-      managed: _application?.resources ?? const <ArgoResource>[],
-    );
-    final visible = <MapSection>[
-      for (final section in sections)
-        MapSection(
-          title: section.title,
-          roots: section.roots.where(_matches).toList(),
-        ),
-    ].where((s) => s.roots.isNotEmpty).toList();
+    final visible = !_issuesOnly && _query.isEmpty
+        ? _sections
+        : <MapSection>[
+            for (final section in _sections)
+              MapSection(
+                title: section.title,
+                roots: section.roots.where(_matches).toList(),
+              ),
+          ].where((section) => section.roots.isNotEmpty).toList();
 
     return RefreshIndicator(
       onRefresh: () => _load(silent: true),
-      child: ListView(
+      child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-        children: <Widget>[
-          if (_application != null)
-            _AppStatusHeader(application: _application!, nodes: nodes),
-          if (_error != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.md),
-            Text(
-              'Showing last known state. ${_error.toString()}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: AppColors.statusForeground(theme, AppColors.warning),
-              ),
+        slivers: <Widget>[
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            sliver: SliverList.list(
+              children: <Widget>[
+                if (_application != null)
+                  _AppStatusHeader(application: _application!, nodes: nodes),
+                if (_error != null) ...<Widget>[
+                  const SizedBox(height: AppSpacing.md),
+                  Text(
+                    'Showing last known state. ${_error.toString()}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: AppColors.statusForeground(
+                        theme,
+                        AppColors.warning,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: AppSpacing.xl),
+                _FilterBar(
+                  controller: _searchController,
+                  issuesOnly: _issuesOnly,
+                  onQueryChanged: (q) => setState(() => _query = q.trim()),
+                  onIssuesOnlyChanged: (v) => setState(() => _issuesOnly = v),
+                ),
+                const SizedBox(height: AppSpacing.xxxl),
+                if (nodes.isEmpty)
+                  const EmptyStateCard(
+                    icon: Icons.account_tree_outlined,
+                    title: 'No Resources',
+                    subtitle: 'ArgoCD returned an empty resource tree.',
+                  )
+                else if (visible.isEmpty)
+                  EmptyStateCard(
+                    icon: Icons.search_off_rounded,
+                    title: 'No Matches',
+                    subtitle: _issuesOnly && _query.isEmpty
+                        ? 'Every resource is healthy and in sync.'
+                        : 'No resources match the current filter.',
+                  ),
+              ],
             ),
-          ],
-          const SizedBox(height: AppSpacing.xl),
-          _FilterBar(
-            controller: _searchController,
-            issuesOnly: _issuesOnly,
-            onQueryChanged: (q) => setState(() => _query = q.trim()),
-            onIssuesOnlyChanged: (v) => setState(() => _issuesOnly = v),
           ),
-          const SizedBox(height: AppSpacing.xxxl),
-          if (nodes.isEmpty)
-            const EmptyStateCard(
-              icon: Icons.account_tree_outlined,
-              title: 'No Resources',
-              subtitle: 'ArgoCD returned an empty resource tree.',
-            )
-          else if (visible.isEmpty)
-            EmptyStateCard(
-              icon: Icons.search_off_rounded,
-              title: 'No Matches',
-              subtitle: _issuesOnly && _query.isEmpty
-                  ? 'Every resource is healthy and in sync.'
-                  : 'No resources match the current filter.',
-            )
-          else
-            for (final section in visible) ...<Widget>[
-              _SectionView(
+          for (final section in visible)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, AppSpacing.xxxl),
+              sliver: _SectionView(
                 section: section,
                 collapsed: _collapsed.contains(section.title),
                 onToggle: () => setState(() {
@@ -537,8 +552,8 @@ class _ResourceMapScreenState extends State<ResourceMapScreen>
                 }),
                 rowBuilder: _buildRoot,
               ),
-              const SizedBox(height: AppSpacing.xxxl),
-            ],
+            ),
+          const SliverToBoxAdapter(child: SizedBox(height: 32)),
         ],
       ),
     );
@@ -743,70 +758,78 @@ class _SectionView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final issues = section.roots
-        .expand((r) => r.subtree)
-        .where(hasHealthIssue)
-        .length;
+    final hasIssues = section.roots.any(
+      (root) => root.subtree.any(hasHealthIssue),
+    );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Semantics(
-          button: true,
-          expanded: !collapsed,
-          child: InkWell(
-            onTap: onToggle,
-            borderRadius: AppRadius.sm,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
-              child: Row(
-                children: <Widget>[
-                  Text(section.title, style: theme.textTheme.titleLarge),
-                  const SizedBox(width: AppSpacing.md),
-                  Text(
-                    '${section.roots.length}',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      color: AppColors.tertiaryLabel(theme),
-                      fontFeatures: AppFonts.tabularFigures,
-                    ),
-                  ),
-                  if (issues > 0) ...<Widget>[
+    return SliverMainAxisGroup(
+      slivers: <Widget>[
+        SliverToBoxAdapter(
+          child: Semantics(
+            button: true,
+            expanded: !collapsed,
+            child: InkWell(
+              onTap: onToggle,
+              borderRadius: AppRadius.sm,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
+                child: Row(
+                  children: <Widget>[
+                    Text(section.title, style: theme.textTheme.titleLarge),
                     const SizedBox(width: AppSpacing.md),
-                    StatusDot(color: AppColors.warning),
-                  ],
-                  const Spacer(),
-                  AnimatedRotation(
-                    turns: collapsed ? 0 : 0.25,
-                    duration: const Duration(milliseconds: 200),
-                    child: Icon(
-                      Icons.chevron_right_rounded,
-                      color: scheme.onSurfaceVariant,
+                    Text(
+                      '${section.roots.length}',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        color: AppColors.tertiaryLabel(theme),
+                        fontFeatures: AppFonts.tabularFigures,
+                      ),
                     ),
-                  ),
-                ],
+                    if (hasIssues) ...<Widget>[
+                      const SizedBox(width: AppSpacing.md),
+                      StatusDot(color: AppColors.warning),
+                    ],
+                    const Spacer(),
+                    AnimatedRotation(
+                      turns: collapsed ? 0 : 0.25,
+                      duration: const Duration(milliseconds: 200),
+                      child: Icon(
+                        Icons.chevron_right_rounded,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
         ),
         if (!collapsed)
-          Material(
-            color: scheme.surfaceContainerLow,
-            borderRadius: AppRadius.md,
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                for (var i = 0; i < section.roots.length; i++) ...<Widget>[
-                  if (i > 0)
-                    Divider(
-                      height: 0.5,
-                      thickness: 0.5,
-                      color: scheme.outlineVariant,
-                    ),
-                  rowBuilder(section.roots[i]),
-                ],
-              ],
-            ),
+          SliverList.builder(
+            itemCount: section.roots.length,
+            itemBuilder: (context, index) {
+              final first = index == 0;
+              final last = index == section.roots.length - 1;
+              return Material(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.vertical(
+                  top: first ? AppRadius.md.topLeft : Radius.zero,
+                  bottom: last ? AppRadius.md.bottomLeft : Radius.zero,
+                ),
+                clipBehavior: first || last ? Clip.antiAlias : Clip.none,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    if (!first)
+                      Divider(
+                        height: 0.5,
+                        thickness: 0.5,
+                        color: scheme.outlineVariant,
+                      ),
+                    rowBuilder(section.roots[index]),
+                  ],
+                ),
+              );
+            },
           ),
       ],
     );

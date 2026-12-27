@@ -236,6 +236,33 @@ void main() {
     expect(find.text('No Matches'), findsOneWidget);
   });
 
+  testWidgets('list builds roots lazily and searches the entire map', (
+    tester,
+  ) async {
+    final api = _MapApi()
+      ..tree = [for (var i = 0; i < 500; i++) _node('Service', 'service-$i')];
+    final controller = await createAuthenticatedController(api: api);
+    await tester.pumpWidget(
+      wrap(
+        ResourceMapScreen(
+          controller: controller,
+          applicationName: 'payments-api',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Show as list'));
+    await tester.pumpAndSettle();
+    expect(find.text('service-0'), findsOneWidget);
+    expect(find.textContaining('service-').evaluate().length, lessThan(25));
+    expect(find.text('service-499'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), 'service-499');
+    await tester.pumpAndSettle();
+    expect(find.text('service-0'), findsNothing);
+    expect(find.text('service-499'), findsNWidgets(2)); // Search and result.
+  });
+
   testWidgets('refreshes itself while on screen', (tester) async {
     final api = _MapApi();
     final controller = await createAuthenticatedController(api: api);
@@ -250,11 +277,17 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(api.treeCalls, 1);
+    const pod = 'Pod happy-daemon-6974484d8d-abcde';
+    expect(find.bySemanticsLabel('$pod, Healthy'), findsOneWidget);
+    await tester.tap(find.byTooltip('Zoom out'));
+    await tester.pumpAndSettle();
 
     api.tree = _tree(podHealth: 'Degraded');
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
     expect(api.treeCalls, 2);
+    expect(find.bySemanticsLabel('$pod, Degraded'), findsOneWidget);
+    expect(find.text('80%'), findsOneWidget);
   });
 
   group('layoutResourceGraph', () {
@@ -313,6 +346,107 @@ void main() {
     });
   });
 
+  testWidgets('graph reuses nearby cards and moves the window on a long pan', (
+    tester,
+  ) async {
+    final sections = buildResourceMap(<ArgoResourceNode>[
+      for (var i = 0; i < 500; i++)
+        _node('Service', 'svc-${i.toString().padLeft(3, '0')}'),
+    ]);
+    ArgoResourceNode? opened;
+    await tester.pumpWidget(
+      wrap(
+        Scaffold(
+          body: ResourceGraphView(
+            applicationName: 'fleet',
+            application: null,
+            sections: sections,
+            onOpenResource: (node) => opened = node,
+            onOpenPod: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final viewer = find.byType(InteractiveViewer);
+    final transform = tester
+        .widget<InteractiveViewer>(viewer)
+        .transformationController!;
+    final first = find.text('svc-001');
+    final cardLabel = tester.widget<Text>(first);
+    final initialY = tester.getTopLeft(first).dy;
+    expect(find.textContaining('svc-').evaluate().length, lessThan(20));
+    expect(find.text('svc-300'), findsNothing);
+
+    await tester.drag(viewer, const Offset(0, -60));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(first).dy, lessThan(initialY));
+    expect(tester.widget<Text>(first), same(cardLabel));
+
+    await tester.tap(find.byTooltip('Zoom in'));
+    await tester.pumpAndSettle();
+    expect(find.text('125%'), findsOneWidget);
+    expect(tester.widget<Text>(first), same(cardLabel));
+
+    transform.value = Matrix4.translationValues(
+      0,
+      -300 * (kGraphHeaderHeight + kGraphRowGap),
+      0,
+    );
+    await tester.pump();
+    expect(first, findsNothing);
+    expect(find.textContaining('svc-').evaluate().length, lessThan(20));
+    await tester.tap(find.text('svc-300'));
+    expect(opened?.name, 'svc-300');
+  });
+
+  testWidgets('large rollouts mount only nearby pods and preserve pod taps', (
+    tester,
+  ) async {
+    final sections = buildResourceMap(<ArgoResourceNode>[
+      _node('ReplicaSet', 'api'),
+      for (var i = 0; i < 500; i++)
+        _node(
+          'Pod',
+          'api-pod-${i.toString().padLeft(3, '0')}',
+          parents: <String>['ReplicaSet/api'],
+        ),
+    ]);
+    ArgoResourceNode? opened;
+    await tester.pumpWidget(
+      wrap(
+        Scaffold(
+          body: ResourceGraphView(
+            applicationName: 'fleet',
+            application: null,
+            sections: sections,
+            onOpenResource: (_) {},
+            onOpenPod: (pod) => opened = pod,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('pod-000'), findsOneWidget);
+    expect(find.text('pod-499'), findsNothing);
+    expect(find.textContaining('pod-').evaluate().length, lessThan(50));
+
+    final viewer = tester.widget<InteractiveViewer>(
+      find.byType(InteractiveViewer),
+    );
+    viewer.transformationController!.value = Matrix4.translationValues(
+      0,
+      -490 * kGraphPodRowHeight,
+      0,
+    );
+    await tester.pump();
+    expect(find.text('pod-000'), findsNothing);
+    expect(find.textContaining('pod-').evaluate().length, lessThan(50));
+    await tester.tap(find.text('pod-499'));
+    expect(opened?.name, 'api-pod-499');
+  });
+
   testWidgets('graph is the default view; pods and stacks are tappable', (
     tester,
   ) async {
@@ -332,9 +466,14 @@ void main() {
     expect(find.text('8 ReplicaSets'), findsOneWidget);
     expect(find.text('rev:10'), findsOneWidget);
 
-    await tester.tap(find.text('8 ReplicaSets'), warnIfMissed: false);
+    final stackPosition = tester.getRect(find.text('8 ReplicaSets'));
+    await tester.tap(find.text('8 ReplicaSets'));
     await tester.pumpAndSettle();
     expect(find.text('Hide older ReplicaSets'), findsOneWidget);
+    expect(
+      tester.getRect(find.text('Hide older ReplicaSets')).top,
+      stackPosition.top,
+    );
 
     await tester.tap(find.byTooltip('Fit to screen'));
     await tester.pumpAndSettle();
